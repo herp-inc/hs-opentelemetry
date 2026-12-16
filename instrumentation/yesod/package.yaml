@@ -28,11 +28,13 @@ library:
   - hs-opentelemetry-api ^>= 1.0
   - hs-opentelemetry-semantic-conventions >= 1.40 && < 2
   - hs-opentelemetry-instrumentation-wai ^>= 1.0
+  - containers
   - microlens
   - template-haskell
   - text
   - unliftio
   - unordered-containers
+  - vault
   - wai
   - yesod-core
 
@@ -43,6 +45,7 @@ tests:
     other-modules:
     - TestApp.ApiSub
     - TestApp.ApiSub.Routes
+    - TestApp.SubsiteApp
     ghc-options:
     - -threaded
     - -rtsopts
@@ -54,6 +57,7 @@ tests:
     - hs-opentelemetry-sdk ^>= 1.0
     - hs-opentelemetry-exporter-in-memory ^>= 1.0
     - hs-opentelemetry-semantic-conventions >= 1.40 && < 2
+    - containers
     - hspec
     - text
     - wai

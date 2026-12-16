@@ -7,8 +7,11 @@
 
 module TestApp.ApiSub (
   module TestApp.ApiSub.Routes,
+  routeToRenderer,
+  routeToPattern,
 ) where
 
+import OpenTelemetry.Instrumentation.Yesod (mkRouteToPattern, mkRouteToRenderer)
 import TestApp.ApiSub.Routes
 import Yesod.Core
 
@@ -23,3 +26,9 @@ getApiSubItemR _ = liftHandler $ return ""
 
 instance Yesod master => YesodSubDispatch ApiSub master where
   yesodSubDispatch = $(mkYesodSubDispatch resourcesApiSub)
+
+
+mkRouteToRenderer ''ApiSub resourcesApiSub
+
+
+mkRouteToPattern ''ApiSub resourcesApiSub

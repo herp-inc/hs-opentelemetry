@@ -37,6 +37,7 @@ packages:
   -- , instrumentation/persistent-mysql
   -- , examples/hw-kafka-client-example
   , examples/yesod-minimal
+  , examples/yesod-subsite
 
 allow-newer:
     *:hs-opentelemetry-api

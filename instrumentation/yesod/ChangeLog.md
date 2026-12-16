@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Add `mkRouteToRendererWithSubsites` and `mkRouteToPatternWithSubsites` to render
+  routes inside subsites, e.g. `ApiR.ItemR` and `/api/item/#{Int}` instead of `ApiR`
+  and `/api/**`.
+- Add `YesodOpenTelemetryTrace` and `getSiteTracer` to trace handlers with a tracer
+  provider held by the site. The `MonadTracer (HandlerFor site)` instance using the
+  global tracer provider is now overlappable, and `openTelemetryYesodMiddleware`
+  requires `MonadTracer (HandlerFor site)`.
+- Add `getHandlerSpan` to get the span `openTelemetryYesodMiddleware` records the
+  current request to.
+- Add `examples/yesod-subsite`.
+
 ## 1.0.0.0 - 2026-05-29
 
 - **Breaking: `http.framework` attribute renamed to `webengine.name`.**

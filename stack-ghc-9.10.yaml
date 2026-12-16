@@ -35,6 +35,7 @@ packages:
 - examples/hspec
 - examples/otlp-demo
 - examples/yesod-minimal
+- examples/yesod-subsite
 - examples/hw-kafka-client-example
 
 extra-deps:

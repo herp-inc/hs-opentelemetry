@@ -19,7 +19,7 @@ env:
   CACHIX_NAME: hs-opentelemetry
   # Local packages and examples change on every commit and nothing outside CI
   # consumes their store paths, so they are not pushed.
-  CACHIX_PUSH_FILTER: ^/nix/store/[a-z0-9]{32}-(hs-opentelemetry-|hspec-example-|hw-kafka-client-example-|otlp-demo-|yesod-minimal-)
+  CACHIX_PUSH_FILTER: ^/nix/store/[a-z0-9]{32}-(hs-opentelemetry-|hspec-example-|hw-kafka-client-example-|otlp-demo-|yesod-minimal-|yesod-subsite-)
 
 jobs:
   pre-commit:

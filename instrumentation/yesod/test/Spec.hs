@@ -11,6 +11,8 @@ module Main where
 import Control.Exception (ErrorCall (..), SomeException (..), toException)
 import Data.IORef
 import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as T
 import qualified Data.Vault.Lazy as Vault
 import Network.HTTP.Types (movedPermanently301, ok200)
 import Network.Socket (SockAddr (..))
@@ -28,7 +30,10 @@ import qualified OpenTelemetry.SemanticConventions as SC
 import OpenTelemetry.Trace.Core
 import System.Environment (setEnv)
 import Test.Hspec
-import TestApp.ApiSub
+import TestApp.ApiSub hiding (routeToPattern, routeToRenderer)
+import qualified TestApp.ApiSub as ApiSub
+import TestApp.SubsiteApp (Route (..), SubsiteApp (..), SubsiteUserR (..))
+import qualified TestApp.SubsiteApp as SubsiteApp
 import Yesod.Core
 import Yesod.Core.Types (ErrorResponse (..), HandlerContents (..))
 import Yesod.Routes.TH.Types (Dispatch (..), FlatResource (..), Piece (..))
@@ -231,6 +236,94 @@ spec = do
 
     it "routeToPattern maps subsite ApiR to /api/**" $
       routeToPattern (ApiR ApiSubHomeR) `shouldBe` "/api/**"
+
+  describe "TH route renderers with subsites" $ do
+    it "routeToRenderer maps a route of the site" $
+      SubsiteApp.routeToRenderer SubsiteHomeR `shouldBe` "SubsiteHomeR"
+
+    it "routeToRenderer maps routes inside a subsite" $ do
+      SubsiteApp.routeToRenderer (SubsiteApiR ApiSubHomeR) `shouldBe` "SubsiteApiR.ApiSubHomeR"
+      SubsiteApp.routeToRenderer (SubsiteApiR (ApiSubItemR 7)) `shouldBe` "SubsiteApiR.ApiSubItemR"
+
+    it "routeToRenderer maps a route inside a subsite with dynamic pieces" $
+      SubsiteApp.routeToRenderer (SubsiteOrgApiR 1 (ApiSubItemR 7)) `shouldBe` "SubsiteOrgApiR.ApiSubItemR"
+
+    it "routeToRenderer maps a route inside a subsite under a parent" $
+      SubsiteApp.routeToRenderer (SubsiteUserR 1 (SubsiteUserApiR (ApiSubItemR 7)))
+        `shouldBe` "SubsiteUserR.SubsiteUserApiR.ApiSubItemR"
+
+    it "routeToPattern maps a route of the site" $
+      SubsiteApp.routeToPattern SubsiteHomeR `shouldBe` "/"
+
+    it "routeToPattern maps routes inside a subsite" $ do
+      ApiSub.routeToPattern ApiSubHomeR `shouldBe` "/"
+      SubsiteApp.routeToPattern (SubsiteApiR ApiSubHomeR) `shouldBe` "/api"
+      SubsiteApp.routeToPattern (SubsiteApiR (ApiSubItemR 7)) `shouldBe` "/api/item/#{Int}"
+
+    it "routeToPattern maps a route inside a subsite with dynamic pieces" $
+      SubsiteApp.routeToPattern (SubsiteOrgApiR 1 (ApiSubItemR 7)) `shouldBe` "/orgs/#{Int}/item/#{Int}"
+
+    it "routeToPattern maps a route inside a subsite under a parent" $
+      SubsiteApp.routeToPattern (SubsiteUserR 1 (SubsiteUserApiR (ApiSubItemR 7)))
+        `shouldBe` "/users/#{Int}/api/item/#{Int}"
+
+  describe "Yesod middleware with a tracer provider of the site" $ do
+    let request path =
+          defaultRequest
+            { requestMethod = "GET"
+            , rawPathInfo = path
+            , pathInfo = filter (/= "") $ T.splitOn "/" $ T.decodeUtf8 path
+            , requestHeaders = [("Host", "localhost")]
+            , remoteHost = SockAddrInet 12345 0x0100007f
+            , vault = Vault.empty
+            }
+
+    it "records a span with the tracer provider of the site" $ do
+      (processor, ref) <- inMemoryListExporter
+      tp <- createTracerProvider [processor] emptyTracerProviderOptions
+      app <- toWaiAppPlain $ SubsiteApp tp
+      _ <- app (request "/api/item/7") $ \_ -> pure ResponseReceived
+      _ <- shutdownTracerProvider tp Nothing
+      spans <- readIORef ref
+      case spans of
+        [s] -> do
+          hot <- readIORef (spanHot s)
+          hotName hot `shouldBe` "GET /api/item/#{Int}"
+          lookupAttribute (hotAttributes hot) (unkey SC.http_route)
+            `shouldBe` Just (AttributeValue (TextAttribute "/api/item/#{Int}"))
+          lookupAttribute (hotAttributes hot) "http.handler"
+            `shouldBe` Just (AttributeValue (TextAttribute "SubsiteApiR.ApiSubItemR"))
+        _ -> expectationFailure $ "expected exactly one span, got " <> show (length spans)
+
+    it "getHandlerSpan returns the span created by the Yesod middleware" $ do
+      (processor, ref) <- inMemoryListExporter
+      tp <- createTracerProvider [processor] emptyTracerProviderOptions
+      app <- toWaiAppPlain $ SubsiteApp tp
+      _ <- app (request "/") $ \_ -> pure ResponseReceived
+      _ <- shutdownTracerProvider tp Nothing
+      spans <- readIORef ref
+      case spans of
+        [s] -> do
+          hot <- readIORef (spanHot s)
+          lookupAttribute (hotAttributes hot) "test.handler_span"
+            `shouldBe` Just (AttributeValue (BoolAttribute True))
+        _ -> expectationFailure $ "expected exactly one span, got " <> show (length spans)
+
+    it "getHandlerSpan returns the span of the WAI middleware" $ do
+      (processor, ref) <- inMemoryListExporter
+      tp <- createTracerProvider [processor] emptyTracerProviderOptions
+      waiMw <- newOpenTelemetryWaiMiddleware' tp (noopMeter (instrumentationLibrary "test" "0.0.0"))
+      app <- toWaiAppPlain $ SubsiteApp tp
+      _ <- waiMw app (request "/") $ \_ -> pure ResponseReceived
+      _ <- shutdownTracerProvider tp Nothing
+      spans <- readIORef ref
+      case spans of
+        [s] -> do
+          spanKind s `shouldBe` Server
+          hot <- readIORef (spanHot s)
+          lookupAttribute (hotAttributes hot) "test.handler_span"
+            `shouldBe` Just (AttributeValue (BoolAttribute True))
+        _ -> expectationFailure $ "expected exactly one span, got " <> show (length spans)
 
   describe "WAI + Yesod middleware integration" $ do
     it "adds http.route attribute to WAI span" $ do

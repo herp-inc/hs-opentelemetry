@@ -71,6 +71,7 @@ in rec {
     hw-kafka-client-example = ../examples/hw-kafka-client-example;
     otlp-demo = ../examples/otlp-demo;
     yesod-minimal = ../examples/yesod-minimal;
+    yesod-subsite = ../examples/yesod-subsite;
   };
 
   localPackageCabalDerivations = hfinal: let
