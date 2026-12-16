@@ -1,25 +1,47 @@
-{-# LANGUAGE DerivingStrategies #-}
-{-# LANGUAGE GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE DefaultSignatures #-}
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
------------------------------------------------------------------------------
-
------------------------------------------------------------------------------
-
 {- |
- Module      :  OpenTelemetry.Trace.Monad
- Copyright   :  (c) Ian Duncan, 2021
- License     :  BSD-3
- Description :  Higher-level tracing API
- Maintainer  :  Ian Duncan
- Stability   :  experimental
- Portability :  non-portable (GHC extensions)
+Module      :  OpenTelemetry.Trace.Monad
+Copyright   :  (c) Ian Duncan, 2021-2026
+License     :  BSD-3
+Description :  Monadic tracing API
+Stability   :  experimental
 
- The recommended tracing interface for application developers
+= Overview
 
- See OpenTelemetry.Trace for an interface that's
- more lower-level, but more flexible.
+Higher-level tracing interface that obtains the 'Tracer' from your monad
+stack via 'MonadTracer', eliminating the need to pass it explicitly.
+
+= Quick example
+
+@
+data App = App { appTracer :: Tracer }
+
+instance MonadTracer (ReaderT App IO) where
+  getTracer = asks appTracer
+
+handleRequest :: (MonadUnliftIO m, MonadTracer m) => Request -> m Response
+handleRequest req = inSpan "handleRequest" defaultSpanArguments $ do
+  user <- inSpan "lookupUser" defaultSpanArguments $ lookupUser req
+  inSpan "buildResponse" defaultSpanArguments $ buildResponse user
+@
+
+= Variants
+
+* 'inSpan' : simple wrapper, no span access in callback
+* 'OpenTelemetry.Trace.Monad.inSpan'' : passes the 'Span' to the callback for adding attributes
+* 'OpenTelemetry.Trace.Monad.inSpan''' : raw variant, no automatic source-location capture
+
+All variants automatically end the span and record exceptions, just like
+their counterparts in "OpenTelemetry.Trace.Core".
+
+= When to use this vs Trace.Core
+
+Use this module when your application has a monad stack with a 'Tracer'
+in the environment. Use "OpenTelemetry.Trace.Core" when you have the
+'Tracer' as an explicit argument or need lower-level control.
 -}
 module OpenTelemetry.Trace.Monad (
   inSpan,
@@ -30,58 +52,67 @@ module OpenTelemetry.Trace.Monad (
   -- , updateName
   -- , addAttribute
   -- , addAttributes
-  -- , getAttributes
+  -- , getAttributeMap
   -- , addEvent
   -- , NewEvent (..)
   -- Fundamental monad instances
   MonadTracer (..),
-  TracerT (..),
-  runTracerT,
 ) where
 
-import Control.Applicative (Const (Const, getConst))
-import Control.Monad.IO.Unlift (MonadIO, MonadUnliftIO)
-import Control.Monad.Identity (IdentityT)
-import Control.Monad.Reader (MonadReader (ask), ReaderT (runReaderT))
-import Control.Monad.Trans (MonadTrans (lift))
+import Control.Monad.IO.Unlift
+import Control.Monad.Trans.Class (MonadTrans (lift))
+import Control.Monad.Trans.Identity (IdentityT)
+import Control.Monad.Trans.Reader (ReaderT)
 import Data.Text (Text)
-import GHC.Stack (CallStack, HasCallStack, callStack)
-import OpenTelemetry.Trace.Core (HasTracer (tracerL), Span, SpanArguments, Tracer, inSpan'')
+import GHC.Stack
+import OpenTelemetry.Trace.Core (
+  Span,
+  SpanArguments (..),
+  Tracer,
+  addAttributesToSpanArguments,
+  callerAttributes,
+  inSpan'',
+ )
 
 
--- | This is generally scoped by Monad stack to do different things
+{- | This is generally scoped by Monad stack to do different things
+
+@since 0.0.1.0
+-}
 class (Monad m) => MonadTracer m where
   getTracer :: m Tracer
 
 
-inSpan ::
-  (MonadUnliftIO m, MonadTracer m, HasCallStack) =>
-  Text ->
-  SpanArguments ->
-  m a ->
-  m a
-inSpan n args m = OpenTelemetry.Trace.Monad.inSpan'' callStack n args (const m)
+-- | @since 0.0.1.0
+inSpan
+  :: (MonadUnliftIO m, MonadTracer m, HasCallStack)
+  => Text
+  -> SpanArguments
+  -> m a
+  -> m a
+inSpan n args m = OpenTelemetry.Trace.Monad.inSpan'' n (addAttributesToSpanArguments callerAttributes args) (const m)
 
 
-inSpan' ::
-  (MonadUnliftIO m, MonadTracer m, HasCallStack) =>
-  Text ->
-  SpanArguments ->
-  (Span -> m a) ->
-  m a
-inSpan' = OpenTelemetry.Trace.Monad.inSpan'' callStack
+-- | @since 0.0.1.0
+inSpan'
+  :: (MonadUnliftIO m, MonadTracer m, HasCallStack)
+  => Text
+  -> SpanArguments
+  -> (Span -> m a)
+  -> m a
+inSpan' n args f = OpenTelemetry.Trace.Monad.inSpan'' n (addAttributesToSpanArguments callerAttributes args) f
 
 
-inSpan'' ::
-  (MonadUnliftIO m, MonadTracer m) =>
-  CallStack ->
-  Text ->
-  SpanArguments ->
-  (Span -> m a) ->
-  m a
-inSpan'' cs n args f = do
+-- | @since 0.4.0.0
+inSpan''
+  :: (MonadUnliftIO m, MonadTracer m, HasCallStack)
+  => Text
+  -> SpanArguments
+  -> (Span -> m a)
+  -> m a
+inSpan'' n args f = do
   t <- getTracer
-  OpenTelemetry.Trace.Core.inSpan'' t cs n args f
+  OpenTelemetry.Trace.Core.inSpan'' t n args f
 
 
 instance (MonadTracer m) => MonadTracer (IdentityT m) where
@@ -90,18 +121,3 @@ instance (MonadTracer m) => MonadTracer (IdentityT m) where
 
 instance {-# OVERLAPPABLE #-} (MonadTracer m) => MonadTracer (ReaderT r m) where
   getTracer = lift getTracer
-
-
-{- | Another 'MonadTracer' instance for 'ReaderT'.
-This @newtype@ data type is intended to be used with @DerivingVia@ language extension.
--}
-newtype TracerT s m a = TracerT (ReaderT s m a)
-  deriving newtype (Functor, Applicative, Monad, MonadIO, MonadUnliftIO, MonadFail, MonadReader s)
-
-
-runTracerT :: s -> TracerT s m a -> m a
-runTracerT s (TracerT m) = runReaderT m s
-
-
-instance (Monad m, HasTracer s) => MonadTracer (TracerT s m) where
-  getTracer = ask >>= pure . getConst . tracerL Const

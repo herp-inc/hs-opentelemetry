@@ -1,8 +1,8 @@
 # OpenTelemetry SDK for Haskell
 
-This package provides everything a functioning implementation of
-the OpenTelemetry the API, useful for exporting a variety of
-tracing, logging, and metric data.
+[![hs-opentelemetry-sdk](https://img.shields.io/hackage/v/hs-opentelemetry-sdk?style=flat-square&logo=haskell&label=hs-opentelemetry-sdk&labelColor=5D4F85)](https://hackage.haskell.org/package/hs-opentelemetry-sdk)
+
+This package provides everything a functioning implementation of the OpenTelemetry the API requires, useful for exporting a variety of tracing, logging, and metric data.
 
 ## Why use OpenTelemetry tracing?
 
@@ -75,6 +75,16 @@ to external systems.
 ## Install Dependencies
 
 Add `hs-opentelemetry-sdk` to your `package.yaml` or Cabal file.
+
+## Metrics (SDK)
+
+1. Build a resource (e.g. `emptyMaterializedResources` or service detectors).
+2. `createMeterProvider resource defaultSdkMeterProviderOptions` (adjust `views`, `aggregationTemporality`, `exemplarOptions`, `cardinalityLimit` as needed).
+3. `getMeter provider yourInstrumentationLibrary` and create instruments (`meterCreateCounterInt64`, `meterCreateHistogram`, …).
+4. Export: build a `MetricExporter` (e.g. `otlpMetricExporter` from `loadExporterEnvironmentVariables`), then either `forkPeriodicMetricReader env exporter =<< periodicMetricReaderOptionsFromEnv`, or on each scrape call `exportMetricsOnce env exporter` (pull-style HTTP handler).
+5. Use `otlpMetricExporter` from `OpenTelemetry.Exporter.OTLP.Metric` with `loadExporterEnvironmentVariables` / `OTLPExporterConfig` for OTLP/HTTP, or `renderPrometheusText` from `OpenTelemetry.Exporter.Prometheus` for Prometheus text.
+
+Shutdown: stop the periodic reader (if any), then `meterProviderShutdown` on the provider.
 
 ## Trace Your Code
 
@@ -190,6 +200,53 @@ Examples of instrumented systems are available here: [Instrumentated application
 Visit the [GitHub project](https://github.com/iand675/hs-opentelemetry#readme) for a list of provided instrumentation libraries. We support several packages like `wai`, `persistent`, and `yesod` already, and want to provide official instrumentation for as much of the Haskell ecosystem as possible. We'd love to also have you contribute instrumentation packages to the project if you wrap any public packages yourself.
 
 <hr/>
+
+### Metric attribute filtering and exemplars
+
+View `attribute_keys` and the instrument's `advisoryAttributeKeys` allow-list are
+applied before aggregation and cardinality admission. A View's explicit list takes
+precedence over the advisory list; an empty list retains no measurement attributes.
+Measurements that differ only in excluded attributes share one metric series.
+
+Sampled exemplars retain measurement attributes omitted from their associated
+metric point, including attributes displaced by cardinality overflow. Removing an
+attribute from a metric stream therefore does not prevent it from appearing in an
+exemplar. Set `OTEL_METRICS_EXEMPLAR_FILTER=always_off` to disable exemplar sampling
+when those values must not be exported. For explicit SDK configuration, set
+`exemplarFilter` in `SdkMeterExemplarOptions` to `MetricsExemplarFilterAlwaysOff`.
+The environment variable takes precedence when set.
+
+### Metric storage contention benchmark
+
+The `metric-storage-contention` benchmark measures recording throughput and
+allocated bytes per measurement, and checks that exported counts match recorded
+measurements. Build the SDK with optimization enabled for comparisons:
+
+```shell
+cabal bench hs-opentelemetry-sdk:bench:metric-storage-contention --enable-optimization=2 \
+  --benchmark-options='shared counter 4 150000 +RTS -N4 -T'
+cabal bench hs-opentelemetry-sdk:bench:metric-storage-contention --enable-optimization=2 \
+  --benchmark-options='series histogram 4 250000 collect +RTS -N4 -T'
+```
+
+Arguments are `<mode> <counter|histogram> <workers> <records-per-worker> [collect]`.
+Modes cover one shared series (`shared`), different instruments on one provider
+(`instruments`), independent providers (`providers`), 1,024 series per worker
+(`series`), and a new series on every measurement (`churn`). The benchmark disables
+the cardinality cap so `series` and `churn` measure registry growth rather than
+overflow aggregation. Use fewer records for `churn` to bound memory consumption.
+Exemplar configuration follows the environment; use the same configuration for
+both revisions being compared.
+
+The optional `collect` argument runs delta collection in a background thread with
+a 1ms delay between collections. JSON output includes recording throughput,
+throughput including final collection, allocated bytes per record, GC time, the
+number of background collections, and their maximum duration. Collection duration
+includes export construction and count validation; it is not the writer-pause
+duration. Allocation includes
+collection and count validation, excludes instrument creation, and does not
+measure live heap size. Repeat runs on the same machine with the same compiler,
+optimization level, and RTS options; individual timings are sensitive to scheduling.
 
 ### Useful Links
 - For more information on OpenTelemetry, visit: <https://opentelemetry.io/>

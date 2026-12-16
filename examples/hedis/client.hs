@@ -13,7 +13,7 @@ main :: IO ()
 main =
   bracket
     initializeTracerProvider
-    shutdownTracerProvider
+    (\tracerProvider -> void $ shutdownTracerProvider tracerProvider Nothing)
     $ \tracerProvider -> do
       let tracer = makeTracer tracerProvider "main" tracerOptions
       inSpan tracer "main" defaultSpanArguments $ do

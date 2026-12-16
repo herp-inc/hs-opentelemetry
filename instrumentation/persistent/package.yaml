@@ -1,7 +1,7 @@
 _common/lib: !include "../../package-common.yaml"
 
 name:                hs-opentelemetry-instrumentation-persistent
-version:             0.1.0.0
+version:             1.0.0.0
 
 <<: *preface
 
@@ -10,15 +10,13 @@ extra-source-files:
 - ChangeLog.md
 
 # Metadata used when publishing your package
-# synopsis:            Short description of your package
-# category:            Web
+synopsis: OpenTelemetry instrumentation for the Persistent database library
+category: OpenTelemetry, Database, Telemetry
 
 # To avoid duplicated efforts in documentation and dealing with the
 # complications of embedding Haddock markup inside cabal files, it is
 # common to point users to the README.md file.
 description:         Please see the README on GitHub at <https://github.com/iand675/hs-opentelemetry/tree/main/instrumentation/persistent#readme>
-
-ghc-options: -Wunused-packages
 
 dependencies:
 - base >= 4.7 && < 5
@@ -27,14 +25,15 @@ library:
   # ghc-options: -Wall
   source-dirs: src
   dependencies:
-  - hs-opentelemetry-api == 0.1.*
-  - mtl
+  - hs-opentelemetry-api ^>= 1.0
+  - hs-opentelemetry-semantic-conventions >= 1.40 && < 2
   - persistent >= 2.13.3
-  - resourcet
   - text
-  - unliftio # TODO, unliftio-core
-  - unordered-containers
   - vault
+  - resourcet
+  - unliftio # TODO, unliftio-core
+  - mtl
+  - unordered-containers
 
 tests:
   hs-opentelemetry-persistent-test:
@@ -44,3 +43,10 @@ tests:
     - -threaded
     - -rtsopts
     - -with-rtsopts=-N
+    dependencies:
+    - hs-opentelemetry-instrumentation-persistent ^>= 1.0
+    - hs-opentelemetry-api ^>= 1.0
+    - hs-opentelemetry-semantic-conventions >= 1.40 && < 2
+    - hspec
+    - text
+    - unordered-containers

@@ -1,7 +1,7 @@
 _common/lib: !include "../../package-common.yaml"
 
 name:                hs-opentelemetry-instrumentation-http-client
-version:             0.1.0.0
+version:             1.0.0.0
 
 <<: *preface
 
@@ -10,15 +10,13 @@ extra-source-files:
 - ChangeLog.md
 
 # Metadata used when publishing your package
-# synopsis:            Short description of your package
-# category:            Web
+synopsis: OpenTelemetry instrumentation for http-client
+category: OpenTelemetry, Telemetry, HTTP, Web
 
 # To avoid duplicated efforts in documentation and dealing with the
 # complications of embedding Haddock markup inside cabal files, it is
 # common to point users to the README.md file.
 description:         Please see the README on GitHub at <https://github.com/iand675/hs-opentelemetry/tree/main/instrumentation/http-client#readme>
-
-ghc-options: -Wunused-packages
 
 dependencies:
 - base >= 4.7 && < 5
@@ -26,15 +24,20 @@ dependencies:
 library:
   ghc-options: -Wall
   source-dirs: src
-  generated-other-modules: Paths_hs_opentelemetry_instrumentation_http_client
   dependencies:
+  - aeson
+  - bytestring
   - case-insensitive
-  - hs-opentelemetry-api == 0.1.*
-  - hs-opentelemetry-semantic-conventions
+  - conduit
+  - hs-opentelemetry-api ^>= 1.0
+  - hs-opentelemetry-semantic-conventions >= 1.40 && < 2
+  - hs-opentelemetry-instrumentation-conduit ^>= 1.0
   - http-client
+  - http-conduit
   - http-types
   - text
-  - thread-local-storage
+  - unliftio
+  - unordered-containers
 
 tests:
   hs-opentelemetry-instrumentation-http-client-test:
@@ -44,3 +47,14 @@ tests:
     - -threaded
     - -rtsopts
     - -with-rtsopts=-N
+    dependencies:
+    - hs-opentelemetry-instrumentation-http-client ^>= 1.0
+    - hs-opentelemetry-api ^>= 1.0
+    - hs-opentelemetry-sdk ^>= 1.0
+    - hs-opentelemetry-exporter-in-memory ^>= 1.0
+    - hs-opentelemetry-semantic-conventions >= 1.40 && < 2
+    - hspec
+    - text
+    - http-client
+    - http-types
+    - unordered-containers

@@ -1,23 +1,23 @@
 packages:
-    api
+    api-types
+  , api
   , sdk
   , otlp
   , semantic-conventions
-  , examples/aws-s3
-  , examples/grpc-echo
-  , examples/hdbc-mysql
-  , examples/herp-logger
-  , examples/http-server
-  , examples/yesod-minimal
-  , examples/yesod-subsite
   , exporters/handle
   , exporters/in-memory
-  -- , exporters/jaeger
   , exporters/otlp
-  -- , exporters/prometheus
+  , exporters/prometheus
+  , propagators/datadog
+  , propagators/w3c
+  , propagators/b3
+  , propagators/jaeger
+  , propagators/xray
   , instrumentation/amazonka
   , instrumentation/cloudflare
+  , instrumentation/co-log
   , instrumentation/conduit
+  , instrumentation/ghc-metrics
   , instrumentation/grpc-haskell
   , instrumentation/hdbc
   , instrumentation/hdbc-mysql
@@ -26,17 +26,29 @@ packages:
   , instrumentation/herp-logger-datadog
   , instrumentation/hspec
   , instrumentation/http-client
-  , instrumentation/persistent
-  , instrumentation/persistent-mysql
+  , instrumentation/katip
+  , instrumentation/monad-logger
   , instrumentation/postgresql-simple
+  , instrumentation/tasty
   , instrumentation/wai
   , instrumentation/yesod
-  , propagators/b3
-  , propagators/datadog
-  -- , propagators/jaeger
-  , propagators/w3c
   , utils/exceptions
   , vendors/datadog
+  , vendors/honeycomb
+  , examples/aws-s3
+  , examples/grpc-echo
+  , examples/hdbc-mysql
+  , examples/herp-logger
+  , examples/hspec
+  , examples/http-server
+  -- GHC 9.10 dep incompatibilities:
+  -- , instrumentation/gogol (gogol-core)
+  -- , instrumentation/hw-kafka-client
+  , instrumentation/persistent
+  -- , instrumentation/persistent-mysql
+  -- , examples/hw-kafka-client-example
+  , examples/yesod-minimal
+  , examples/yesod-subsite
 
 -- https://github.com/vincenthz/hs-memory/pull/93
 source-repository-package
@@ -69,7 +81,8 @@ source-repository-package
     tag: 99ebe35339d973d6d47f1c307cb11da7ca42206e
 
 allow-newer:
-    http-api-data:base
+    *:hs-opentelemetry-api
+  , http-api-data:base
   , postgresql-simple:base
   , postgresql-simple:template-haskell
   , postgresql-libpq:Cabal
@@ -79,3 +92,8 @@ allow-newer:
 constraints:
     postgresql-simple == 0.6.4
   , any.proto3-suite -large-records
+  , yesod-core < 1.7
+
+-- snappy C library is not always available; disable it for grpc-spec
+package grpc-spec
+  flags: -snappy

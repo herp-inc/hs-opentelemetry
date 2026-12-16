@@ -3,6 +3,7 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RankNTypes #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeOperators #-}
 
 -----------------------------------------------------------------------------
@@ -90,9 +91,11 @@ module OpenTelemetry.Trace (
   TracerProvider,
   initializeGlobalTracerProvider,
   initializeTracerProvider,
+  withTracerProvider,
   getTracerProviderInitializationOptions,
   getTracerProviderInitializationOptions',
   shutdownTracerProvider,
+  forceFlushTracerProvider,
 
   -- ** Getting / setting the global 'TracerProvider'
   getGlobalTracerProvider,
@@ -107,6 +110,7 @@ module OpenTelemetry.Trace (
   tracerOptions,
   HasTracer (..),
   InstrumentationLibrary (..),
+  detectInstrumentationLibrary,
 
   -- * 'Span' operations
   Span,
@@ -115,10 +119,10 @@ module OpenTelemetry.Trace (
   SpanArguments (..),
   SpanKind (..),
   NewLink (..),
+  addLink,
   inSpan',
   updateName,
   addAttribute,
-  addAttributeByKey,
   addAttributes,
   recordException,
   setStatus,
@@ -133,28 +137,14 @@ module OpenTelemetry.Trace (
   createTracerProvider,
   TracerProviderOptions (..),
   emptyTracerProviderOptions,
-  detectAttributeLimits,
-  detectBatchProcessorConfig,
   detectBuiltInResources,
-  detectExporters,
-  detectHost,
-  detectOperatingSystem,
-  detectProcess,
-  detectProcessRuntime,
-  detectPropagators,
-  detectResourceAttributes,
   detectSampler,
-  detectService,
-  detectSpanLimits,
-  detectTelemetry,
   createSpan,
   createSpanWithoutCallStack,
   endSpan,
   spanGetAttributes,
   ToAttribute (..),
-  FromAttribute (..),
   ToPrimitiveAttribute (..),
-  FromPrimitiveAttribute (..),
   Attribute (..),
   PrimitiveAttribute (..),
   Link,
@@ -162,33 +152,45 @@ module OpenTelemetry.Trace (
   SpanContext (..),
   -- TODO, don't remember if this is okay with the spec or not
   ImmutableSpan (..),
+
+  -- * Internal helpers re-exported for tests
+  detectSpanLimits,
+  detectBatchProcessorConfig,
+  registerBuiltinResourceDetectors,
 ) where
 
 import qualified Data.ByteString.Char8 as B
+import qualified Data.CaseInsensitive as CI
 import Data.Either (partitionEithers)
 import qualified Data.HashMap.Strict as H
 import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
-import Data.Text.Encoding (decodeUtf8)
-import Network.HTTP.Types.Header
+import Data.Text.Encoding (decodeUtf8, encodeUtf8)
+import Network.HTTP.Types (RequestHeaders)
 import OpenTelemetry.Attributes (AttributeLimits (..), defaultAttributeLimits)
 import OpenTelemetry.Baggage (decodeBaggageHeader)
 import qualified OpenTelemetry.Baggage as Baggage
 import OpenTelemetry.Context (Context)
-import OpenTelemetry.Exporter (Exporter)
-import OpenTelemetry.Exporter.OTLP (loadExporterEnvironmentVariables, otlpExporter)
-import OpenTelemetry.Processor (Processor)
-import OpenTelemetry.Processor.Batch (BatchTimeoutConfig (..), batchProcessor, batchTimeoutConfig)
-import OpenTelemetry.Propagator (Propagator)
+import OpenTelemetry.Environment
+import OpenTelemetry.Exporter.OTLP.Span (loadExporterEnvironmentVariables, otlpExporter)
+import OpenTelemetry.Exporter.Span (SpanExporter)
+import OpenTelemetry.Processor.Batch.Span (BatchTimeoutConfig (..), batchProcessor, batchTimeoutConfig)
+import OpenTelemetry.Processor.Span (SpanProcessor)
+import OpenTelemetry.Propagator (
+  Propagator (..),
+  TextMap,
+  TextMapPropagator,
+  setGlobalTextMapPropagator,
+  textMapFromList,
+  textMapToList,
+ )
 import OpenTelemetry.Propagator.B3 (b3MultiTraceContextPropagator, b3TraceContextPropagator)
+import OpenTelemetry.Propagator.Datadog (datadogTraceContextPropagator)
 import OpenTelemetry.Propagator.W3CBaggage (w3cBaggagePropagator)
 import OpenTelemetry.Propagator.W3CTraceContext (w3cTraceContextPropagator)
+import qualified OpenTelemetry.Registry as Registry
 import OpenTelemetry.Resource
-import OpenTelemetry.Resource.Host.Detector (detectHost)
-import OpenTelemetry.Resource.OperatingSystem.Detector (detectOperatingSystem)
-import OpenTelemetry.Resource.Process.Detector (detectProcess, detectProcessRuntime)
-import OpenTelemetry.Resource.Service.Detector (detectService)
-import OpenTelemetry.Resource.Telemetry.Detector (detectTelemetry)
+import qualified OpenTelemetry.Resource.Detect as ResourceDetect
 import OpenTelemetry.Trace.Core
 import OpenTelemetry.Trace.Id.Generator.Default (defaultIdGenerator)
 import OpenTelemetry.Trace.Sampler (Sampler, alwaysOff, alwaysOn, parentBased, parentBasedOptions, traceIdRatioBased)
@@ -236,21 +238,23 @@ import Text.Read (readMaybe)
 
 {- $envGeneral
 
- +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
- | Name                      | Description                                                                                                   | Default                                                                                                                                        | Notes                                                                                                                                                                                                                                                                          |
- +===========================+===============================================================================================================+================================================================================================================================================+================================================================================================================================================================================================================================================================================+
- | OTEL_RESOURCE_ATTRIBUTES  | Key-value pairs to be used as resource attributes                                                             | See [Resource semantic conventions](resource/semantic_conventions/README.md#semantic-attributes-with-sdk-provided-default-value) for details.  | See [Resource SDK](./resource/sdk.md#specifying-resource-information-via-an-environment-variable) for more details.                                                                                                                                                            |
- +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
- | OTEL_SERVICE_NAME         | Sets the value of the [`service.name`](./resource/semantic_conventions/README.md#service) resource attribute  |                                                                                                                                                | If `service.name` is also provided in `OTEL_RESOURCE_ATTRIBUTES`, then `OTEL_SERVICE_NAME` takes precedence.                                                                                                                                                                   |
- +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
- | OTEL_LOG_LEVEL            | Log level used by the SDK logger                                                                              | "info"                                                                                                                                         |                                                                                                                                                                                                                                                                                |
- +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
- | OTEL_PROPAGATORS          | Propagators to be used as a comma-separated list                                                              | "tracecontext,baggage"                                                                                                                         | Values MUST be deduplicated in order to register a `Propagator` only once.                                                                                                                                                                                                     |
- +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
- | OTEL_TRACES_SAMPLER       | Sampler to be used for traces                                                                                 | "parentbased_always_on"                                                                                                                        | See [Sampling](./trace/sdk.md#sampling)                                                                                                                                                                                                                                        |
- +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
- | OTEL_TRACES_SAMPLER_ARG   | String value to be used as the sampler argument                                                               |                                                                                                                                                | The specified value will only be used if OTEL_TRACES_SAMPLER is set. Each Sampler type defines its own expected input, if any. Invalid or unrecognized input MUST be logged and MUST be otherwise ignored, i.e. the SDK MUST behave as if OTEL_TRACES_SAMPLER_ARG is not set.  |
- +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+ +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+ | Name                      | Description                                                                                                   | Default                                                                                                                                        | Notes                                                                                                                                                                                                                                                                                    |
+ +===========================+===============================================================================================================+================================================================================================================================================+==========================================================================================================================================================================================================================================================================================+
+ | OTEL_SDK_DISABLED         | Disable the SDK for all signals                                                                               | false                                                                                                                                          | Boolean value. If “true”, a no-op SDK implementation will be used for all telemetry signals. Any other value or absence of the variable will have no effect and the SDK will remain enabled. This setting has no effect on propagators configured through the OTEL_PROPAGATORS variable. |
+ +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+ | OTEL_RESOURCE_ATTRIBUTES  | Key-value pairs to be used as resource attributes                                                             | See [Resource semantic conventions](resource/semantic_conventions/README.md#semantic-attributes-with-sdk-provided-default-value) for details.  | See [Resource SDK](./resource/sdk.md#specifying-resource-information-via-an-environment-variable) for more details.                                                                                                                                                                      |
+ +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+ | OTEL_SERVICE_NAME         | Sets the value of the [`service.name`](./resource/semantic_conventions/README.md#service) resource attribute  |                                                                                                                                                | If `service.name` is also provided in `OTEL_RESOURCE_ATTRIBUTES`, then `OTEL_SERVICE_NAME` takes precedence.                                                                                                                                                                             |
+ +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+ | OTEL_LOG_LEVEL            | Log level used by the SDK logger                                                                              | "info"                                                                                                                                         |                                                                                                                                                                                                                                                                                          |
+ +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+ | OTEL_PROPAGATORS          | Propagators to be used as a comma-separated list                                                              | "tracecontext,baggage"                                                                                                                         | Values MUST be deduplicated in order to register a `Propagator` only once.                                                                                                                                                                                                               |
+ +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+ | OTEL_TRACES_SAMPLER       | Sampler to be used for traces                                                                                 | "parentbased_always_on"                                                                                                                        | See [Sampling](./trace/sdk.md#sampling)                                                                                                                                                                                                                                                  |
+ +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+ | OTEL_TRACES_SAMPLER_ARG   | String value to be used as the sampler argument                                                               |                                                                                                                                                | The specified value will only be used if OTEL_TRACES_SAMPLER is set. Each Sampler type defines its own expected input, if any. Invalid or unrecognized input MUST be logged and MUST be otherwise ignored, i.e. the SDK MUST behave as if OTEL_TRACES_SAMPLER_ARG is not set.            |
+ +---------------------------+---------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 -}
 
 
@@ -299,19 +303,46 @@ import Text.Read (readMaybe)
 -}
 
 
-knownPropagators :: [(T.Text, Propagator Context RequestHeaders ResponseHeaders)]
+{- | Wrap a header-style propagator as a 'TextMapPropagator' for
+'TracerProvider' / @OTEL_PROPAGATORS@ wiring.
+-}
+headerPropagatorToTextMap :: Propagator Context RequestHeaders RequestHeaders -> TextMapPropagator
+headerPropagatorToTextMap (Propagator names ext inj) =
+  Propagator names ext' inj'
+  where
+    ext' tm ctx = ext (textMapToRequestHeaders tm) ctx
+    inj' ctx tm = do
+      hs <- inj ctx (textMapToRequestHeaders tm)
+      pure (requestHeadersToTextMap hs)
+
+
+textMapToRequestHeaders :: TextMap -> RequestHeaders
+textMapToRequestHeaders tm =
+  map (\(k, v) -> (CI.mk (encodeUtf8 k), encodeUtf8 v)) (textMapToList tm)
+
+
+requestHeadersToTextMap :: RequestHeaders -> TextMap
+requestHeadersToTextMap =
+  textMapFromList . map (\(name, val) -> (decodeUtf8 (CI.original name), decodeUtf8 val))
+
+
+knownPropagators :: [(T.Text, TextMapPropagator)]
 knownPropagators =
   [ ("tracecontext", w3cTraceContextPropagator)
   , ("baggage", w3cBaggagePropagator)
   , ("b3", b3TraceContextPropagator)
   , ("b3multi", b3MultiTraceContextPropagator)
+  , ("datadog", datadogTraceContextPropagator)
   , ("jaeger", error "Jaeger not yet implemented")
   ]
 
 
--- TODO, actually implement a registry systme
-readRegisteredPropagators :: IO [(T.Text, Propagator Context RequestHeaders ResponseHeaders)]
-readRegisteredPropagators = pure knownPropagators
+readRegisteredPropagators :: IO [(T.Text, TextMapPropagator)]
+readRegisteredPropagators = do
+  registered <- H.toList <$> Registry.registeredTextMapPropagators
+  let regKeys = map fst registered
+      builtins = filter (\(k, _) -> k `notElem` regKeys) knownPropagators
+  pure (registered ++ builtins)
 
 
 {- | Create a new 'TracerProvider' and set it as the global
@@ -333,46 +364,74 @@ initializeGlobalTracerProvider = do
 initializeTracerProvider :: IO TracerProvider
 initializeTracerProvider = do
   (processors, opts) <- getTracerProviderInitializationOptions
+  setGlobalTextMapPropagator (tracerProviderOptionsPropagators opts)
   createTracerProvider processors opts
 
 
-getTracerProviderInitializationOptions :: IO ([Processor], TracerProviderOptions)
-getTracerProviderInitializationOptions = getTracerProviderInitializationOptions' (mempty :: Resource 'Nothing)
+withTracerProvider :: (TracerProvider -> IO a) -> IO a
+withTracerProvider f = do
+  tp <- initializeTracerProvider
+  r <- f tp
+  _ <- shutdownTracerProvider tp Nothing
+  pure r
+
+
+getTracerProviderInitializationOptions :: IO ([SpanProcessor], TracerProviderOptions)
+getTracerProviderInitializationOptions = getTracerProviderInitializationOptions' mempty
 
 
 {- | Detect options for initializing a tracer provider from the app environment, taking additional supported resources as well.
 
  @since 0.0.3.1
 -}
-getTracerProviderInitializationOptions' :: (ResourceMerge 'Nothing any ~ 'Nothing) => Resource any -> IO ([Processor], TracerProviderOptions)
+getTracerProviderInitializationOptions'
+  :: Resource
+  -> IO ([SpanProcessor], TracerProviderOptions)
 getTracerProviderInitializationOptions' rs = do
-  sampler <- detectSampler
-  attrLimits <- detectAttributeLimits
-  spanLimits <- detectSpanLimits
-  propagators <- detectPropagators
-  processorConf <- detectBatchProcessorConfig
-  exporters <- detectExporters
-  builtInRs <- detectBuiltInResources
-  envVarRs <- mkResource . map Just <$> detectResourceAttributes
-  let allRs = mergeResources (builtInRs <> envVarRs) rs
-  processors <- case exporters of
-    [] -> do
-      pure []
-    e : _ -> do
-      pure <$> batchProcessor processorConf e
-  let providerOpts =
-        emptyTracerProviderOptions
-          { tracerProviderOptionsIdGenerator = defaultIdGenerator
-          , tracerProviderOptionsSampler = sampler
-          , tracerProviderOptionsAttributeLimits = attrLimits
-          , tracerProviderOptionsSpanLimits = spanLimits
-          , tracerProviderOptionsPropagators = propagators
-          , tracerProviderOptionsResources = materializeResources allRs
-          }
-  pure (processors, providerOpts)
+  disabled <- lookupBooleanEnv "OTEL_SDK_DISABLED"
+  if disabled
+    then do
+      propagators <- detectPropagators
+      pure
+        ( []
+        , emptyTracerProviderOptions {tracerProviderOptionsPropagators = propagators}
+        )
+    else do
+      sampler <- detectSampler
+      attrLimits <- detectAttributeLimits
+      spanLimits <- detectSpanLimits
+      propagators <- detectPropagators
+      processorConf <- detectBatchProcessorConfig
+      exporters <- detectExporters
+      builtInRs <- detectBuiltInResources
+      envVarRs <- mkResource . map Just <$> detectResourceAttributes
+      mSvcNameEnv <- fmap (fmap T.pack) $ lookupEnv "OTEL_SERVICE_NAME"
+      let
+        -- NB: Resource merge prioritizes the left value on attribute key conflict.
+        baseRs = mergeResources rs (envVarRs <> builtInRs)
+        allRs =
+          case mSvcNameEnv of
+            Nothing -> baseRs
+            Just name ->
+              mergeResources (mkResource ["service.name" .= name]) baseRs
+      processors <- case exporters of
+        [] -> do
+          pure []
+        e : _ -> do
+          pure <$> batchProcessor processorConf e
+      let providerOpts =
+            emptyTracerProviderOptions
+              { tracerProviderOptionsIdGenerator = defaultIdGenerator
+              , tracerProviderOptionsSampler = sampler
+              , tracerProviderOptionsAttributeLimits = attrLimits
+              , tracerProviderOptionsSpanLimits = spanLimits
+              , tracerProviderOptionsPropagators = propagators
+              , tracerProviderOptionsResources = materializeResources allRs
+              }
+      pure (processors, providerOpts)
 
 
-detectPropagators :: IO (Propagator Context RequestHeaders ResponseHeaders)
+detectPropagators :: IO TextMapPropagator
 detectPropagators = do
   registeredPropagators <- readRegisteredPropagators
   propagatorsInEnv <- fmap (T.splitOn "," . T.pack) <$> lookupEnv "OTEL_PROPAGATORS"
@@ -423,19 +482,26 @@ detectSampler = do
   envSampler <- lookupEnv "OTEL_TRACES_SAMPLER"
   envArg <- lookupEnv "OTEL_TRACES_SAMPLER_ARG"
   let sampler = fromMaybe (parentBased $ parentBasedOptions alwaysOn) $ do
-        samplerName <- envSampler
-        samplerConstructor <- lookup (T.pack samplerName) knownSamplers
+        samplerNameRaw <- envSampler
+        let samplerName = T.strip $ T.toLower $ T.pack samplerNameRaw
+        samplerConstructor <- lookup samplerName knownSamplers
         samplerConstructor (T.pack <$> envArg)
   pure sampler
 
 
 detectBatchProcessorConfig :: IO BatchTimeoutConfig
-detectBatchProcessorConfig =
-  BatchTimeoutConfig
-    <$> readEnvDefault "OTEL_BSP_MAX_QUEUE_SIZE" (maxQueueSize batchTimeoutConfig)
-    <*> readEnvDefault "OTEL_BSP_SCHEDULE_DELAY" (scheduledDelayMillis batchTimeoutConfig)
-    <*> readEnvDefault "OTEL_BSP_EXPORT_TIMEOUT" (exportTimeoutMillis batchTimeoutConfig)
-    <*> readEnvDefault "OTEL_BSP_MAX_EXPORT_BATCH_SIZE" (maxExportBatchSize batchTimeoutConfig)
+detectBatchProcessorConfig = do
+  maxQ <- readEnvDefault "OTEL_BSP_MAX_QUEUE_SIZE" (maxQueueSize batchTimeoutConfig)
+  delay <- readEnvDefault "OTEL_BSP_SCHEDULE_DELAY" (scheduledDelayMillis batchTimeoutConfig)
+  expT <- readEnvDefault "OTEL_BSP_EXPORT_TIMEOUT" (exportTimeoutMillis batchTimeoutConfig)
+  maxBatch <- readEnvDefault "OTEL_BSP_MAX_EXPORT_BATCH_SIZE" (maxExportBatchSize batchTimeoutConfig)
+  pure
+    BatchTimeoutConfig
+      { maxQueueSize = maxQ
+      , scheduledDelayMillis = delay
+      , exportTimeoutMillis = expT
+      , maxExportBatchSize = min maxBatch maxQ
+      }
 
 
 detectAttributeLimits :: IO AttributeLimits
@@ -451,12 +517,12 @@ detectSpanLimits =
     <$> readEnv "OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT"
     <*> readEnv "OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT"
     <*> readEnv "OTEL_SPAN_EVENT_COUNT_LIMIT"
-    <*> readEnv "OTEL_SPAN_LINK_COUNT_LIMIT"
     <*> readEnv "OTEL_EVENT_ATTRIBUTE_COUNT_LIMIT"
+    <*> readEnv "OTEL_SPAN_LINK_COUNT_LIMIT"
     <*> readEnv "OTEL_LINK_ATTRIBUTE_COUNT_LIMIT"
 
 
-knownExporters :: [(T.Text, IO (Exporter ImmutableSpan))]
+knownExporters :: [(T.Text, IO SpanExporter)]
 knownExporters =
   [
     ( "otlp"
@@ -470,17 +536,26 @@ knownExporters =
 
 
 -- TODO, support multiple exporters
-detectExporters :: IO [Exporter ImmutableSpan]
+detectExporters :: IO [SpanExporter]
 detectExporters = do
   exportersInEnv <- fmap (T.splitOn "," . T.pack) <$> lookupEnv "OTEL_TRACES_EXPORTER"
   if exportersInEnv == Just ["none"]
     then pure []
     else do
       let envExporters = fromMaybe ["otlp"] exportersInEnv
-          exportersAndRegistryEntry = map (\k -> maybe (Left k) Right $ lookup k knownExporters) envExporters
-          (_notFound, exporterIntializers) = partitionEithers exportersAndRegistryEntry
+      resolved <- traverse resolveSpanExporterFactory envExporters
+      let (_notFound, exporterInitializers) = partitionEithers resolved
       -- TODO, notFound logging
-      sequence exporterIntializers
+      sequence exporterInitializers
+
+
+-- | Prefer a user 'Registry' factory for @k@ when present (left-biased merge with 'knownExporters').
+resolveSpanExporterFactory :: T.Text -> IO (Either T.Text (IO SpanExporter))
+resolveSpanExporterFactory k =
+  Registry.lookupSpanExporterFactory k >>= \case
+    Just factoryIO -> pure (Right factoryIO)
+    Nothing ->
+      pure $ maybe (Left k) Right $ lookup k knownExporters
 
 
 -- -- detectMetricsExporterSelection :: _
@@ -503,41 +578,19 @@ detectResourceAttributes = do
               Baggage.values ok
 
 
-readEnvDefault :: forall a. (Read a) => String -> a -> IO a
-readEnvDefault k defaultValue =
-  fromMaybe defaultValue . (>>= readMaybe) <$> lookupEnv k
+{- | Discover resource attributes using the shared SDK implementation in
+     "OpenTelemetry.Resource.Detect".
 
-
-readEnv :: forall a. (Read a) => String -> IO (Maybe a)
-readEnv k = (>>= readMaybe) <$> lookupEnv k
-
-
-{- | Use all built-in resource detectors to populate resource information.
-
- Currently used detectors include:
-
- - 'detectService'
- - 'detectProcess'
- - 'detectOperatingSystem'
- - 'detectHost'
- - 'detectTelemetry'
- - 'detectProcessRuntime'
-
- This list will grow in the future as more detectors are implemented.
+     This reads @OTEL_RESOURCE_DETECTORS@, consults the detector 'Registry', and
+     merges results in spec order. See 'OpenTelemetry.Resource.Detect.detectBuiltInResources'.
 
  @since 0.0.1.0
+ @since 0.1.0.2 Re-exported implementation (registry + @OTEL_RESOURCE_DETECTORS@).
 -}
-detectBuiltInResources :: IO (Resource 'Nothing)
-detectBuiltInResources = do
-  svc <- detectService
-  processInfo <- detectProcess
-  osInfo <- detectOperatingSystem
-  host <- detectHost
-  let rs =
-        toResource svc
-          `mergeResources` toResource detectTelemetry
-          `mergeResources` toResource detectProcessRuntime
-          `mergeResources` toResource processInfo
-          `mergeResources` toResource osInfo
-          `mergeResources` toResource host
-  pure rs
+detectBuiltInResources :: IO Resource
+detectBuiltInResources = ResourceDetect.detectBuiltInResources
+
+
+registerBuiltinResourceDetectors :: IO ()
+registerBuiltinResourceDetectors =
+  ResourceDetect.registerBuiltinResourceDetectors

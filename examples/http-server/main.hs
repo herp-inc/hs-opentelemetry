@@ -1,19 +1,18 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-import Data.Text (Text)
+import Control.Exception (bracket)
+import Control.Monad (void)
 import qualified Network.HTTP.Client as H
 import qualified Network.HTTP.Types.Status as H
 import qualified Network.Wai as W
 import qualified Network.Wai.Handler.Warp as W
-import OpenTelemetry.Instrumentation.HttpClient (appendModifierToSettings)
-import OpenTelemetry.Instrumentation.Wai (newOpenTelemetryWaiMiddleware')
-import OpenTelemetry.Logging.Core (Log)
+import OpenTelemetry.Instrumentation.HttpClient (httpClientInstrumentationConfig, newTracedManager)
+import OpenTelemetry.Instrumentation.Wai (newOpenTelemetryWaiMiddleware)
+import OpenTelemetry.Propagator (setGlobalTextMapPropagator)
 import OpenTelemetry.Propagator.Datadog (datadogTraceContextPropagator)
 import OpenTelemetry.Trace (
-  TracerProviderOptions (tracerProviderOptionsLogger, tracerProviderOptionsPropagators),
-  createTracerProvider,
-  getTracerProviderInitializationOptions,
-  setGlobalTracerProvider,
+  initializeGlobalTracerProvider,
+  shutdownTracerProvider,
  )
 import System.Environment (getArgs)
 
@@ -21,19 +20,16 @@ import System.Environment (getArgs)
 main :: IO ()
 main = do
   args <- getArgs
-  (processors, tracerProviderOptions) <- getTracerProviderInitializationOptions
-  let
-    tracerProviderOptions' = tracerProviderOptions {tracerProviderOptionsLogger = logger}
-    tracerProviderOptions'' =
+  bracket
+    initializeGlobalTracerProvider
+    (\tracerProvider -> void $ shutdownTracerProvider tracerProvider Nothing)
+    $ \_ -> do
       case args of
-        ["datadog"] -> tracerProviderOptions' {tracerProviderOptionsPropagators = datadogTraceContextPropagator}
-        _ -> tracerProviderOptions'
-  tracerProvider <- createTracerProvider processors tracerProviderOptions''
-  setGlobalTracerProvider tracerProvider
-  httpManagerSettings <- appendModifierToSettings tracerProvider H.defaultManagerSettings
-  httpClient <- H.newManager httpManagerSettings
-  let tracerMiddleware = newOpenTelemetryWaiMiddleware' tracerProvider
-  W.run 7777 $ tracerMiddleware $ app httpClient
+        ["datadog"] -> setGlobalTextMapPropagator datadogTraceContextPropagator
+        _ -> pure ()
+      httpClient <- newTracedManager httpClientInstrumentationConfig H.defaultManagerSettings
+      tracerMiddleware <- newOpenTelemetryWaiMiddleware
+      W.run 7777 $ tracerMiddleware $ app httpClient
 
 
 app :: H.Manager -> W.Application
@@ -45,7 +41,3 @@ app httpManager req res =
       res $ W.responseLBS H.ok200 [] $ "1 (" <> H.responseBody newRes <> ")"
     ["2"] -> res $ W.responseLBS H.ok200 [] "2"
     _ -> res $ W.responseLBS H.ok200 [] "other"
-
-
-logger :: Log Text -> IO ()
-logger = putStrLn . ("log: " <>) . show

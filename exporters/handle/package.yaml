@@ -1,5 +1,5 @@
 name:                hs-opentelemetry-exporter-handle
-version:             0.0.1.1
+version:             1.0.0.0
 github:              "iand675/hs-opentelemetry"
 license:             BSD3
 author:              "Ian Duncan"
@@ -11,24 +11,28 @@ extra-source-files:
 - ChangeLog.md
 
 # Metadata used when publishing your package
-# synopsis:            Short description of your package
-# category:            Web
+synopsis: Handle-based exporter for OpenTelemetry (e.g. stdout)
+category: OpenTelemetry, Telemetry, Monitoring
 
 # To avoid duplicated efforts in documentation and dealing with the
 # complications of embedding Haddock markup inside cabal files, it is
 # common to point users to the README.md file.
 description:         Please see the README on GitHub at <https://github.com/iand675/hs-opentelemetry/tree/main/exporters/handle#readme>
 
-ghc-options: -Wunused-packages
-
 dependencies:
 - base >= 4.7 && < 5
 
 library:
   source-dirs: src
+  exposed-modules:
+  - OpenTelemetry.Exporter.Handle
+  - OpenTelemetry.Exporter.Handle.LogRecord
+  - OpenTelemetry.Exporter.Handle.Metric
+  - OpenTelemetry.Exporter.Handle.Span
   dependencies:
-  - hs-opentelemetry-api >= 0.0.3 && < 0.2
+  - hs-opentelemetry-api ^>= 1.0
   - text
+  - vector
 
 tests:
   hs-opentelemetry-exporter-handle-test:
@@ -38,3 +42,9 @@ tests:
     - -threaded
     - -rtsopts
     - -with-rtsopts=-N
+    dependencies:
+    - hs-opentelemetry-exporter-handle ^>= 1.0
+    - hs-opentelemetry-api ^>= 1.0
+    - hspec
+    - unordered-containers
+    - vector

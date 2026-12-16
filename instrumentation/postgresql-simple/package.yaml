@@ -1,7 +1,7 @@
 _common/lib: !include "../../package-common.yaml"
 
 name:                hs-opentelemetry-instrumentation-postgresql-simple
-version:             0.1.0.0
+version:             1.0.0.0
 
 <<: *preface
 
@@ -10,15 +10,13 @@ extra-source-files:
 - ChangeLog.md
 
 # Metadata used when publishing your package
-# synopsis:            Short description of your package
-# category:            Web
+synopsis: OpenTelemetry instrumentation for postgresql-simple
+category: OpenTelemetry, Database, PostgreSQL
 
 # To avoid duplicated efforts in documentation and dealing with the
 # complications of embedding Haddock markup inside cabal files, it is
 # common to point users to the README.md file.
 description:         Please see the README on GitHub at <https://github.com/iand675/hs-opentelemetry/tree/main/instrumentation/postgresql-simple#readme>
-
-ghc-options: -Wunused-packages
 
 dependencies:
 - base >= 4.7 && < 5
@@ -26,12 +24,14 @@ dependencies:
 library:
   source-dirs: src
   dependencies:
-  - bytestring
-  - hs-opentelemetry-api == 0.1.*
+  - hs-opentelemetry-api ^>= 1.0
+  - hs-opentelemetry-semantic-conventions >= 1.40 && < 2
   - iproute
-  - postgresql-libpq
   - postgresql-simple
+  - postgresql-libpq
   - text
+  - bytestring
+  - unliftio-core
   - unliftio # todo, unliftio-core
   - unordered-containers
 
@@ -43,3 +43,7 @@ tests:
     - -threaded
     - -rtsopts
     - -with-rtsopts=-N
+    dependencies:
+    - hs-opentelemetry-instrumentation-postgresql-simple ^>= 1.0
+    - hspec
+    - bytestring

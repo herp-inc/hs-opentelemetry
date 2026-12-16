@@ -4,15 +4,19 @@
     nixpkgs2311.url = "github:NixOS/nixpkgs?ref=23.11";
     flake-utils.url = "github:numtide/flake-utils";
   };
-  outputs = { self, nixpkgs, nixpkgs2311, flake-utils }:
-    flake-utils.lib.eachDefaultSystem (system:
-      let
-        pkgs = import nixpkgs { inherit system; };
+  outputs = {
+    nixpkgs,
+    flake-utils,
+    ...
+  }:
+    flake-utils.lib.eachDefaultSystem (
+      system: let
+        pkgs = import nixpkgs {inherit system;};
         compiler = "ghc96";
-      in
-      {
+      in {
         devShells.default = pkgs.mkShell {
           buildInputs = with pkgs; [
+            haskellPackages.fourmolu
             haskell.compiler.${compiler}
             cabal-install
             stack
@@ -21,7 +25,6 @@
             haskell.packages.${compiler}.implicit-hie
             haskell.packages.${compiler}.haskell-language-server
             haskell.packages.${compiler}.hspec-discover
-            haskell.packages.${compiler}.fourmolu
 
             awscli
             grpc

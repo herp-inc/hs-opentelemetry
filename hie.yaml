@@ -16,20 +16,6 @@ cradle:
               - "-package base"
               - "-package Cabal"
               - "-package filepath"
-    - path: "semantic-conventions/Setup.hs"
-      config:
-        cradle:
-          direct:
-            arguments:
-              - "-package aeson"
-              - "-package base"
-              - "-package Cabal"
-              - "-package Glob"
-              - "-package directory"
-              - "-package filepath"
-              - "-package yaml"
-              - "-package text"
-              - "-package vector"
     - path: .
       config:
         cradle:
@@ -40,29 +26,41 @@ cradle:
             - path: "api/test"
               component: "hs-opentelemetry-api:test:hs-opentelemetry-api-test"
 
-            - path: "examples/aws-s3/main.hs"
+            - path: "api/bench/Main.hs"
+              component: "hs-opentelemetry-api:bench:hs-opentelemetry-api-bench"
+
+            - path: "api/bench/Paths_hs_opentelemetry_api.hs"
+              component: "hs-opentelemetry-api:bench:hs-opentelemetry-api-bench"
+
+            - path: "api-types/src"
+              component: "lib:hs-opentelemetry-api-types"
+
+            - path: "examples/aws-s3/./main.hs"
               component: "aws-s3-example:exe:aws-s3-example"
 
-            - path: "examples/grpc-echo/EchoClient.hs"
+            - path: "examples/grpc-echo/./EchoClient.hs"
               component: "grpc-echo-example:exe:echo-client"
 
-            - path: "examples/grpc-echo/EchoServer.hs"
+            - path: "examples/grpc-echo/./EchoServer.hs"
               component: "grpc-echo-example:exe:echo-server"
 
             - path: "examples/grpc-echo/gen"
               component: "lib:grpc-echo-example"
 
-            - path: "examples/hdbc-mysql/main.hs"
+            - path: "examples/hdbc-mysql/./main.hs"
               component: "hdbc-mysql-example:exe:hdbc-mysql-example"
 
-            - path: "examples/herp-logger/main.hs"
+            - path: "examples/herp-logger/./main.hs"
               component: "herp-logger-example:exe:herp-logger-example"
 
-            - path: "examples/http-server/main.hs"
-              component: "http-server:exe:http-server"
+            - path: "examples/hspec/src"
+              component: "lib:hspec-example"
 
-            - path: "examples/yesod-minimal/src"
-              component: "lib:yesod-minimal"
+            - path: "examples/hspec/test"
+              component: "hspec-example:test:test"
+
+            - path: "examples/http-server/./main.hs"
+              component: "http-server:exe:http-server"
 
             - path: "examples/yesod-minimal/src/Minimal.hs"
               component: "yesod-minimal:exe:yesod-minimal"
@@ -97,8 +95,17 @@ cradle:
             - path: "exporters/otlp/test"
               component: "hs-opentelemetry-exporter-otlp:test:hs-opentelemetry-exporter-otlp-test"
 
+            - path: "exporters/prometheus/src"
+              component: "lib:hs-opentelemetry-exporter-prometheus"
+
+            - path: "exporters/prometheus/test"
+              component: "hs-opentelemetry-exporter-prometheus:test:hs-opentelemetry-exporter-prometheus-test"
+
             - path: "instrumentation/amazonka/src"
               component: "lib:hs-opentelemetry-instrumentation-amazonka"
+
+            - path: "instrumentation/amazonka/test"
+              component: "hs-opentelemetry-instrumentation-amazonka:test:hs-opentelemetry-instrumentation-amazonka-test"
 
             - path: "instrumentation/cloudflare/src"
               component: "lib:hs-opentelemetry-instrumentation-cloudflare"
@@ -106,11 +113,23 @@ cradle:
             - path: "instrumentation/cloudflare/test"
               component: "hs-opentelemetry-instrumentation-cloudflare:test:cloudflare-test"
 
+            - path: "instrumentation/co-log/src"
+              component: "lib:hs-opentelemetry-instrumentation-co-log"
+
+            - path: "instrumentation/co-log/test"
+              component: "hs-opentelemetry-instrumentation-co-log:test:hs-opentelemetry-instrumentation-co-log-test"
+
             - path: "instrumentation/conduit/src"
               component: "lib:hs-opentelemetry-instrumentation-conduit"
 
             - path: "instrumentation/conduit/test"
               component: "hs-opentelemetry-instrumentation-conduit:test:hs-opentelemetry-instrumentation-conduit-test"
+
+            - path: "instrumentation/ghc-metrics/src"
+              component: "lib:hs-opentelemetry-instrumentation-ghc-metrics"
+
+            - path: "instrumentation/ghc-metrics/test"
+              component: "hs-opentelemetry-instrumentation-ghc-metrics:test:hs-opentelemetry-instrumentation-ghc-metrics-test"
 
             - path: "instrumentation/grpc-haskell/src"
               component: "lib:hs-opentelemetry-instrumentation-grpc-haskell"
@@ -142,20 +161,35 @@ cradle:
             - path: "instrumentation/http-client/test"
               component: "hs-opentelemetry-instrumentation-http-client:test:hs-opentelemetry-instrumentation-http-client-test"
 
+            - path: "instrumentation/katip/src"
+              component: "lib:hs-opentelemetry-instrumentation-katip"
+
+            - path: "instrumentation/katip/test"
+              component: "hs-opentelemetry-instrumentation-katip:test:hs-opentelemetry-instrumentation-katip-test"
+
+            - path: "instrumentation/monad-logger/src"
+              component: "lib:hs-opentelemetry-instrumentation-monad-logger"
+
+            - path: "instrumentation/monad-logger/test"
+              component: "hs-opentelemetry-instrumentation-monad-logger:test:hs-opentelemetry-instrumentation-monad-logger-test"
+
             - path: "instrumentation/persistent/src"
               component: "lib:hs-opentelemetry-instrumentation-persistent"
 
             - path: "instrumentation/persistent/test"
               component: "hs-opentelemetry-instrumentation-persistent:test:hs-opentelemetry-persistent-test"
 
-            - path: "instrumentation/persistent-mysql/src"
-              component: "lib:hs-opentelemetry-instrumentation-persistent-mysql"
-
             - path: "instrumentation/postgresql-simple/src"
               component: "lib:hs-opentelemetry-instrumentation-postgresql-simple"
 
             - path: "instrumentation/postgresql-simple/test"
               component: "hs-opentelemetry-instrumentation-postgresql-simple:test:hs-opentelemetry-instrumentation-postgresql-simple-test"
+
+            - path: "instrumentation/tasty/src"
+              component: "lib:hs-opentelemetry-instrumentation-tasty"
+
+            - path: "instrumentation/tasty/tests"
+              component: "hs-opentelemetry-instrumentation-tasty:test:tests"
 
             - path: "instrumentation/wai/src"
               component: "lib:hs-opentelemetry-instrumentation-wai"
@@ -205,20 +239,47 @@ cradle:
             - path: "propagators/datadog/old-src/String.hs"
               component: "hs-opentelemetry-propagator-datadog:bench:header-codec"
 
+            - path: "propagators/jaeger/src"
+              component: "lib:hs-opentelemetry-propagator-jaeger"
+
+            - path: "propagators/jaeger/test"
+              component: "hs-opentelemetry-propagator-jaeger:test:hs-opentelemetry-propagator-jaeger-test"
+
             - path: "propagators/w3c/src"
               component: "lib:hs-opentelemetry-propagator-w3c"
 
             - path: "propagators/w3c/test"
               component: "hs-opentelemetry-propagator-w3c:test:hs-opentelemetry-propagator-w3c-test"
 
+            - path: "propagators/xray/src"
+              component: "lib:hs-opentelemetry-propagator-xray"
+
+            - path: "propagators/xray/test"
+              component: "hs-opentelemetry-propagator-xray:test:hs-opentelemetry-propagator-xray-test"
+
             - path: "sdk/src"
+              component: "lib:hs-opentelemetry-sdk"
+
+            - path: "sdk/src/platform/windows"
+              component: "lib:hs-opentelemetry-sdk"
+
+            - path: "sdk/src/platform/unix"
               component: "lib:hs-opentelemetry-sdk"
 
             - path: "sdk/test"
               component: "hs-opentelemetry-sdk:test:hs-opentelemetry-sdk-test"
 
-            - path: "semantic-conventions/gen"
+            - path: "sdk/bench/MetricContention.hs"
+              component: "hs-opentelemetry-sdk:bench:metric-storage-contention"
+
+            - path: "semantic-conventions/src"
               component: "lib:hs-opentelemetry-semantic-conventions"
+
+            - path: "semantic-conventions/dev/generate.hs"
+              component: "hs-opentelemetry-semantic-conventions:exe:generate"
+
+            - path: "semantic-conventions/test"
+              component: "hs-opentelemetry-semantic-conventions:test:semantic-conventions-test"
 
             - path: "utils/exceptions/src"
               component: "lib:hs-opentelemetry-utils-exceptions"
@@ -231,3 +292,9 @@ cradle:
 
             - path: "vendors/datadog/test/spec"
               component: "hs-opentelemetry-vendor-datadog:test:spec"
+
+            - path: "vendors/honeycomb/src"
+              component: "lib:hs-opentelemetry-vendor-honeycomb"
+
+            - path: "vendors/honeycomb/test"
+              component: "hs-opentelemetry-vendor-honeycomb:test:test"

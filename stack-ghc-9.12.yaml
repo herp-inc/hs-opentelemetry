@@ -1,0 +1,62 @@
+resolver: nightly-2026-04-04
+
+packages:
+- api-types
+- api
+- sdk
+- otlp
+- semantic-conventions
+- exporters/handle
+- exporters/in-memory
+- exporters/otlp
+- exporters/prometheus
+- propagators/b3
+- propagators/jaeger
+- propagators/xray
+- propagators/datadog
+- propagators/w3c
+# amazonka excluded: amazonka-sso/sts-2.0 fail with GHC 9.10+ DuplicateRecordFields errors
+- instrumentation/cloudflare
+- instrumentation/co-log
+- instrumentation/conduit
+- instrumentation/ghc-metrics
+- instrumentation/gogol
+- instrumentation/hspec
+- instrumentation/http-client
+- instrumentation/hw-kafka-client
+- instrumentation/katip
+- instrumentation/monad-logger
+- instrumentation/persistent
+# persistent-mysql excluded: mysql/persistent-mysql not in nightly
+- instrumentation/postgresql-simple
+- instrumentation/tasty
+- instrumentation/wai
+- instrumentation/yesod
+- utils/exceptions
+- examples/hspec
+- examples/otlp-demo
+- examples/yesod-minimal
+- examples/yesod-subsite
+- examples/hw-kafka-client-example
+
+extra-deps:
+- unix-compat-0.7.1@sha256:bd5bb4e04b2ed707f3e3466470a452354310389506cf0a7a73bf10e4d533f6d1,3619
+- thread-utils-context-0.4.1.0
+- thread-utils-finalizers-0.1.1.0
+- proto-lens-0.7.1.6
+- proto-lens-runtime-0.7.0.7
+- postgresql-libpq-pkgconfig-0.11@sha256:9d6edd8ee105cfe7145b138c8f8bf582cddbd13af36c4302aeff891003efdc6f,1270
+# co-log 0.7.x is in nightly and our bound is now < 0.8; no pin needed
+
+allow-newer: true
+allow-newer-deps:
+- proto-lens
+- proto-lens-runtime
+
+flags:
+  postgresql-libpq:
+    use-pkg-config: true
+
+nix:
+  enable: true
+  packages: [libffi, openssl, pcre, pkg-config, postgresql, protobuf, rdkafka, zlib, zstd]

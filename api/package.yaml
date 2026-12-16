@@ -1,15 +1,16 @@
 _common/lib: !include "../package-common.yaml"
 
 name:                hs-opentelemetry-api
-version:             0.1.0.0
+version:             1.0.0.0
 
 <<: *preface
 
 extra-source-files:
 - README.md
+extra-doc-files:
 - ChangeLog.md
 
-synopsis:            OpenTelemetry API for use by libraries for direct instrumentation or wrapper packages.
+synopsis:            OpenTelemetry API for libraries to instrument code or build wrappers.
 category:            OpenTelemetry, Telemetry, Monitoring, Observability, Metrics
 
 # To avoid duplicated efforts in documentation and dealing with the
@@ -21,48 +22,105 @@ default-extensions:
 - OverloadedStrings
 - RecordWildCards
 
-ghc-options: -Wunused-packages
-
 dependencies:
 - base >= 4.7 && < 5
-- mtl
-- unliftio-core
-- unordered-containers
-- vector
-- vector-builder
 
 library:
   source-dirs: src
   ghc-options: -Wall
-  other-modules:
-  - OpenTelemetry.Context.Types
-  - OpenTelemetry.Internal.Trace.Types
+  c-sources:
+  - cbits/hs_otel_hex.c
+  - cbits/hs_otel_rng.c
+  - cbits/hs_otel_time.c
+  include-dirs:
+  - include
+  install-includes:
+  - hs_otel_hex.h
+  reexported-modules:
+  - OpenTelemetry.Attributes.Attribute
+  - OpenTelemetry.Attributes.Key
   dependencies:
   - async
-  - attoparsec
-  - binary
   - bytestring
-  - charset
-  - clock
-  - data-default-class
   - hashable
-  - http-types
-  - memory
+  - hs-opentelemetry-api-types ^>= 1.0
+  - hs-opentelemetry-semantic-conventions >= 1.40 && < 2
   - template-haskell
   - text
-  - thread-utils-context == 0.2.*
+  - thread-utils-context >= 0.3 && < 0.5
+  - transformers
+  - unliftio-core
+  - unordered-containers
   - vault
+  - vector
+  other-modules:
+  - OpenTelemetry.Context.Types
+  - OpenTelemetry.Internal.Metric.Export
+  - OpenTelemetry.Internal.Metric.Types
+  - OpenTelemetry.Internal.Trace.Types
+  - OpenTelemetry.Internal.UnpackedMaybe
+  - Paths_hs_opentelemetry_api
+
+benchmarks:
+  hs-opentelemetry-api-bench:
+    main: Main.hs
+    source-dirs: bench
+    ghc-options:
+    - -threaded
+    - -rtsopts
+    - -with-rtsopts=-N
+    - -O2
+    dependencies:
+    - containers
+    - hs-opentelemetry-api
+    - tasty-bench
+    - text
+    - unordered-containers
+    - vector
+    - vector-builder
 
 tests:
   hs-opentelemetry-api-test:
     main:                Spec.hs
+    other-modules:
+    - OpenTelemetry.AttributesSpec
+    - OpenTelemetry.BaggageSpec
+    - OpenTelemetry.Context.EnvironmentSpec
+    - OpenTelemetry.Context.PropagationSpec
+    - OpenTelemetry.Context.ThreadLocalSpec
+    - OpenTelemetry.ContextSpec
+    - OpenTelemetry.Contrib.CarryOnsSpec
+    - OpenTelemetry.Contrib.SpanTraversalsSpec
+    - OpenTelemetry.EnvironmentSpec
+    - OpenTelemetry.InstrumentationLibrarySpec
+    - OpenTelemetry.Internal.LoggingSpec
+    - OpenTelemetry.Log.CoreSpec
+    - OpenTelemetry.MetricSpec
+    - OpenTelemetry.PropagatorSpec
+    - OpenTelemetry.RegistrySpec
+    - OpenTelemetry.ResourceSpec
+    - OpenTelemetry.SemanticsConfigSpec
+    - OpenTelemetry.Trace.ExceptionHandlerSpec
+    - OpenTelemetry.Trace.IdCodecSpec
+    - OpenTelemetry.Trace.MonadSpec
+    - OpenTelemetry.Trace.SamplerSpec
+    - OpenTelemetry.Trace.TraceFlagsSpec
+    - OpenTelemetry.Trace.TracerSpec
+    - OpenTelemetry.Trace.UtilsSpec
     source-dirs:         test
     ghc-options:
     - -threaded
     - -rtsopts
     - -with-rtsopts=-N
     dependencies:
+    - async
+    - bytestring
+    - hedgehog
     - hs-opentelemetry-api
     - hspec
+    - hspec-hedgehog
+    - text
+    - transformers
+    - unliftio-core
+    - unordered-containers
     - vector
-    - vector-builder

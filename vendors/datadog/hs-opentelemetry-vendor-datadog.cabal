@@ -19,7 +19,6 @@ library
                    OpenTelemetry.Vendor.Datadog.Internal
   build-depends: hs-opentelemetry-api,
                  bytestring,
-                 primitive,
                  text
   ghc-options: -Wcompat
                -Wno-name-shadowing

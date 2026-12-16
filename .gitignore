@@ -5,5 +5,10 @@
 *~
 client_session_key.aes
 .env.local
+.pre-commit-config.yaml
+.devenv/
 dist-newstyle/
+dist-ghc*/
+dist-x86/
+.pgdata/
 volume/
