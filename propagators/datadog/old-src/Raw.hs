@@ -36,39 +36,35 @@ import Foreign.Storable (peekElemOff)
 import System.IO.Unsafe (unsafeDupablePerformIO)
 
 
-newTraceIdFromHeader ::
-  -- | ASCII numeric text
-  ByteString ->
-  ShortByteString
+newTraceIdFromHeader
+  :: ByteString
+  -- ^ ASCII numeric text
+  -> ShortByteString
 newTraceIdFromHeader bs =
-  let
-    len = 16 :: Int
-    !(ByteArray ba) =
-      runST $ do
-        mba <- newByteArray len
-        let w64 = readWord64BS bs
-        writeByteArray mba 0 (0 :: Word64) -- fill zeros to one upper Word64-size area
-        writeByteArrayNbo mba 1 w64 -- offset one Word64-size
-        freezeByteArray mba 0 len
-   in
-    SBI.SBS ba
+  let len = 16 :: Int
+      !(ByteArray ba) =
+        runST $ do
+          mba <- newByteArray len
+          let w64 = readWord64BS bs
+          writeByteArray mba 0 (0 :: Word64) -- fill zeros to one upper Word64-size area
+          writeByteArrayNbo mba 1 w64 -- offset one Word64-size
+          freezeByteArray mba 0 len
+  in SBI.SBS ba
 
 
-newSpanIdFromHeader ::
-  -- | ASCII numeric text
-  ByteString ->
-  ShortByteString
+newSpanIdFromHeader
+  :: ByteString
+  -- ^ ASCII numeric text
+  -> ShortByteString
 newSpanIdFromHeader bs =
-  let
-    len = 8 :: Int
-    !(ByteArray ba) =
-      runST $ do
-        mba <- newByteArray len
-        let w64 = readWord64BS bs
-        writeByteArrayNbo mba 0 w64
-        freezeByteArray mba 0 len
-   in
-    SBI.SBS ba
+  let len = 8 :: Int
+      !(ByteArray ba) =
+        runST $ do
+          mba <- newByteArray len
+          let w64 = readWord64BS bs
+          writeByteArrayNbo mba 0 w64
+          freezeByteArray mba 0 len
+  in SBI.SBS ba
 
 
 {- | Write a primitive value to the byte array with network-byte-order (big-endian).
@@ -114,13 +110,13 @@ asciiWord8ToWord8 b = b - fromIntegral (C.ord '0')
 newHeaderFromTraceId :: ShortByteString -> ByteString
 newHeaderFromTraceId (SBI.SBS ba) =
   let w64 = indexByteArrayNbo (ByteArray ba) 1
-   in showWord64BS w64
+  in showWord64BS w64
 
 
 newHeaderFromSpanId :: ShortByteString -> ByteString
 newHeaderFromSpanId (SBI.SBS ba) =
   let w64 = indexByteArrayNbo (ByteArray ba) 0
-   in showWord64BS w64
+  in showWord64BS w64
 
 
 indexByteArrayNbo :: ByteArray -> Int -> Word64
@@ -132,18 +128,18 @@ indexByteArrayNbo ba offset =
 
 
 showWord64BS :: Word64 -> ByteString
-showWord64BS v =
+showWord64BS value =
   unsafeDupablePerformIO $
     BI.createUptoN 20 writeWord64Ptr -- 20 = length (show (maxBound :: Word64))
   where
     writeWord64Ptr ptr =
-      loop (19 :: Int) v 0 False
+      loop (19 :: Int) value 0 False
       where
-        loop 0 v' offset _ = do
-          writeOffPtr ptr offset (word8ToAsciiWord8 $ fromIntegral v')
+        loop 0 v offset _ = do
+          writeOffPtr ptr offset (word8ToAsciiWord8 $ fromIntegral v)
           pure $ offset + 1
-        loop n v' offset upper = do
-          let (p, q) = v' `divMod` (10 ^ n)
+        loop n v offset upper = do
+          let (p, q) = v `divMod` (10 ^ n)
           if p == 0 && not upper
             then loop (n - 1) q offset upper
             else do

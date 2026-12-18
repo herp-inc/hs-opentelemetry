@@ -1,7 +1,7 @@
 _common/lib: !include "../../package-common.yaml"
 
 name:                hs-opentelemetry-instrumentation-conduit
-version:             0.1.0.0
+version:             1.0.0.0
 
 <<: *preface
 
@@ -10,15 +10,13 @@ extra-source-files:
 - ChangeLog.md
 
 # Metadata used when publishing your package
-# synopsis:            Short description of your package
-# category:            Web
+synopsis: OpenTelemetry instrumentation for Conduit streaming pipelines
+category: OpenTelemetry, Conduit, Streaming
 
 # To avoid duplicated efforts in documentation and dealing with the
 # complications of embedding Haddock markup inside cabal files, it is
 # common to point users to the README.md file.
 description:         Please see the README on GitHub at <https://github.com/iand675/hs-opentelemetry/tree/main/instrumentation/conduit#readme>
-
-ghc-options: -Wunused-packages
 
 dependencies:
 - base >= 4.7 && < 5
@@ -27,10 +25,10 @@ library:
   ghc-options: -Wall
   source-dirs: src
   dependencies:
-  - base >= 4.7 && < 5
   - conduit
   - text
-  - hs-opentelemetry-api == 0.1.*
+  - hs-opentelemetry-api ^>= 1.0
+  - hs-opentelemetry-semantic-conventions >= 1.40 && < 2
 
 tests:
   hs-opentelemetry-instrumentation-conduit-test:
@@ -40,3 +38,13 @@ tests:
     - -threaded
     - -rtsopts
     - -with-rtsopts=-N
+    dependencies:
+    - hs-opentelemetry-instrumentation-conduit ^>= 1.0
+    - hs-opentelemetry-api ^>= 1.0
+    - hs-opentelemetry-sdk ^>= 1.0
+    - hs-opentelemetry-exporter-in-memory ^>= 1.0
+    - conduit
+    - hspec
+    - text
+    - resourcet
+    - vector

@@ -11,7 +11,6 @@ module OpenTelemetry.Instrumentation.HDBC (
   module HDBC,
 ) where
 
-import Data.Default.Class (def)
 import Data.Function ((&))
 import Data.Kind (Type)
 import Data.Text (Text)
@@ -68,15 +67,15 @@ data Attributes = Attributes
   deriving stock (Show, Read, Eq, Ord, Generic)
 
 
-makeConnection ::
-  IConnection connection =>
-  -- | Original connection
-  connection ->
-  Otel.TracerProvider ->
-  Attributes ->
-  -- | Extra attributes
-  Attr.AttributeMap ->
-  Connection
+makeConnection
+  :: IConnection connection
+  => connection
+  -- ^ Original connection
+  -> Otel.TracerProvider
+  -> Attributes
+  -> Attr.AttributeMap
+  -- ^ Extra attributes
+  -> Connection
 makeConnection original provider attributes extraAttributes =
   Connection
     { original = ConnWrapper original
@@ -109,12 +108,12 @@ convertAttributes
       & insert Attr.server_address server_address
       & insert Attr.server_port (fromIntegral <$> server_port)
     where
-      insert ::
-        Attr.ToAttribute a =>
-        Attr.Key a ->
-        Maybe a ->
-        Attr.AttributeMap ->
-        Attr.AttributeMap
+      insert
+        :: Attr.ToAttribute a
+        => Attr.AttributeKey a
+        -> Maybe a
+        -> Attr.AttributeMap
+        -> Attr.AttributeMap
       insert _ Nothing = id
       insert key (Just value) = Attr.insertByKey key value
 
@@ -192,4 +191,4 @@ instance IConnection Connection where
 
 defaultSpanArguments :: Attr.AttributeMap -> Otel.SpanArguments
 defaultSpanArguments attributes =
-  def {Otel.kind = Otel.Client, Otel.attributes = attributes}
+  Otel.defaultSpanArguments {Otel.kind = Otel.Client, Otel.attributes = attributes}

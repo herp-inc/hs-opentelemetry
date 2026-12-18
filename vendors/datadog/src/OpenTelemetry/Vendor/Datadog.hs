@@ -6,24 +6,25 @@ module OpenTelemetry.Vendor.Datadog (
 
   --
 
-  -- | These functions are conversions of the hs-opentelemetry internal representation of the trace ID and
-  -- the span ID and the Datadog header representation of them each other.
-  --
-  -- @
-  -- +----------+-----------------+----------------+
-  -- |          | Trace ID        | Span ID        |
-  -- +----------+-----------------+----------------+
-  -- | Internal | 128-bit integer | 64-bit integer |
-  -- +----------+-----------------+----------------+
-  -- | Datadog  | ASCII text of   | ASCII text of  |
-  -- | Header   | 64-bit integer  | 64-bit integer |
-  -- +----------+-----------------+----------------+
-  -- @
-  --
-  -- Reference: bi-directional conversion of IDs of Open Telemetry and ones of Datadog
-  --
-  -- - English: https://docs.datadoghq.com/tracing/other_telemetry/connect_logs_and_traces/opentelemetry/
-  -- - Japanese: https://docs.datadoghq.com/ja/tracing/connect_logs_and_traces/opentelemetry/
+  {- | These functions are conversions of the hs-opentelemetry internal representation of the trace ID and
+  the span ID and the Datadog header representation of them each other.
+
+  @
+  +----------+-----------------+----------------+
+  |          | Trace ID        | Span ID        |
+  +----------+-----------------+----------------+
+  | Internal | 128-bit integer | 64-bit integer |
+  +----------+-----------------+----------------+
+  | Datadog  | ASCII text of   | ASCII text of  |
+  | Header   | 64-bit integer  | 64-bit integer |
+  +----------+-----------------+----------------+
+  @
+
+  Reference: bi-directional conversion of IDs of Open Telemetry and ones of Datadog
+
+  - English: https://docs.datadoghq.com/tracing/other_telemetry/connect_logs_and_traces/opentelemetry/
+  - Japanese: https://docs.datadoghq.com/ja/tracing/connect_logs_and_traces/opentelemetry/
+  -}
   convertOpenTelemetrySpanIdToDatadogSpanId,
   convertOpenTelemetryTraceIdToDatadogTraceId,
 
@@ -40,35 +41,33 @@ module OpenTelemetry.Vendor.Datadog (
   detectResource,
 ) where
 
-import qualified Data.ByteString.Short.Internal as SBI
-import Data.Primitive (ByteArray (ByteArray))
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Word (Word64)
 import qualified OpenTelemetry.Attributes as Attribute
 import qualified OpenTelemetry.Internal.Trace.Id as Trace
 import OpenTelemetry.Resource (Resource, mkResource)
-import OpenTelemetry.Vendor.Datadog.Internal (indexByteArrayNbo)
+import OpenTelemetry.Vendor.Datadog.Internal (indexByteStringNbo)
 import System.Environment (lookupEnv)
 
 
 convertOpenTelemetrySpanIdToDatadogSpanId :: Trace.SpanId -> Word64
-convertOpenTelemetrySpanIdToDatadogSpanId (Trace.SpanId (SBI.SBS a)) = indexByteArrayNbo (ByteArray a) 0
+convertOpenTelemetrySpanIdToDatadogSpanId spanId = indexByteStringNbo (Trace.spanIdBytes spanId) 0
 
 
 convertOpenTelemetryTraceIdToDatadogTraceId :: Trace.TraceId -> Word64
-convertOpenTelemetryTraceIdToDatadogTraceId (Trace.TraceId (SBI.SBS a)) = indexByteArrayNbo (ByteArray a) 1
+convertOpenTelemetryTraceIdToDatadogTraceId traceId = indexByteStringNbo (Trace.traceIdBytes traceId) 1
 
 
-envKey :: Attribute.Key Text
+envKey :: Attribute.AttributeKey Text
 envKey = "dd.env"
 
 
-serviceKey :: Attribute.Key Text
+serviceKey :: Attribute.AttributeKey Text
 serviceKey = "dd.service"
 
 
-versionKey :: Attribute.Key Text
+versionKey :: Attribute.AttributeKey Text
 versionKey = "dd.version"
 
 
@@ -78,9 +77,9 @@ versionKey = "dd.version"
 - DD_SERVICE
 - DD_VERSION
 -}
-detectResource :: IO (Resource r)
+detectResource :: IO Resource
 detectResource = do
   env <- (envKey,) <$> lookupEnv "DD_ENV"
   service <- (serviceKey,) <$> lookupEnv "DD_SERVICE"
   version <- (versionKey,) <$> lookupEnv "DD_VERSION"
-  pure $ mkResource $ (\(Attribute.Key k, mv) -> (k,) . fromString <$> mv) <$> [env, service, version]
+  pure $ mkResource $ (\(Attribute.AttributeKey k, mv) -> (k,) . fromString <$> mv) <$> [env, service, version]

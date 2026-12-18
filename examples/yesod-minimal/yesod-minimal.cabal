@@ -1,12 +1,12 @@
 cabal-version: 1.12
 
--- This file has been generated from package.yaml by hpack version 0.35.2.
+-- This file has been generated from package.yaml by hpack version 0.39.1.
 --
 -- see: https://github.com/sol/hpack
 
-name:           yesod-minimal
-version:        0.0.0
-build-type:     Simple
+name:          yesod-minimal
+version:       0.0.0
+build-type:    Simple
 
 executable yesod-minimal
   main-is: Minimal.hs
@@ -14,22 +14,20 @@ executable yesod-minimal
       Paths_yesod_minimal
   hs-source-dirs:
       src
-  ghc-options: -main-is Minimal
+  ghc-options: -Wall -threaded -rtsopts -with-rtsopts=-N -main-is Minimal
   build-depends:
-      base
+      base >=4.7 && <5
     , bytestring
     , conduit
-    , hs-opentelemetry-exporter-otlp
-    , hs-opentelemetry-instrumentation-http-client
-    , hs-opentelemetry-instrumentation-persistent
-    , hs-opentelemetry-instrumentation-postgresql-simple
-    , hs-opentelemetry-instrumentation-wai
-    , hs-opentelemetry-instrumentation-yesod
-    , hs-opentelemetry-propagator-w3c
-    , hs-opentelemetry-sdk
-    , http-client
-    , http-types
-    , microlens
+    , hs-opentelemetry-api ==1.0.*
+    , hs-opentelemetry-instrumentation-ghc-metrics ==1.0.*
+    , hs-opentelemetry-instrumentation-http-client ==1.0.*
+    , hs-opentelemetry-instrumentation-monad-logger ==1.0.*
+    , hs-opentelemetry-instrumentation-persistent ==1.0.*
+    , hs-opentelemetry-instrumentation-postgresql-simple ==1.0.*
+    , hs-opentelemetry-instrumentation-wai ==1.0.*
+    , hs-opentelemetry-instrumentation-yesod ==1.0.*
+    , hs-opentelemetry-sdk ==1.0.*
     , monad-logger
     , persistent >=2.13.3
     , persistent-postgresql >=2.13.4
@@ -37,8 +35,6 @@ executable yesod-minimal
     , resource-pool
     , text
     , unliftio
-    , vault
-    , wai
     , warp
     , yesod-core
     , yesod-persistent

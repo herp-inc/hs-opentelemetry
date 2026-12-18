@@ -19,7 +19,7 @@ main :: IO ()
 main = do
   bracket
     initializeTracerProvider
-    shutdownTracerProvider
+    (\tracerProvider -> void $ shutdownTracerProvider tracerProvider Nothing)
     $ \tracerProvider -> do
       bracket
         (connectMySQL tracerProvider mempty defaultMySQLConnectInfo)

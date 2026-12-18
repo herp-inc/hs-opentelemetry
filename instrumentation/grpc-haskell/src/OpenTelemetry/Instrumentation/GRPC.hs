@@ -8,6 +8,7 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE TypeOperators #-}
 
@@ -23,25 +24,20 @@ module OpenTelemetry.Instrumentation.GRPC (
 ) where
 
 import Control.Exception (assert, bracket)
-import Control.Monad (void)
-import Data.Bifunctor (first)
-import Data.ByteString (ByteString)
-import Data.CaseInsensitive (CI)
-import qualified Data.CaseInsensitive as CI
+import Data.Bifunctor (bimap)
 import qualified Data.Text as Text
-import Data.Version (showVersion)
+import qualified Data.Text.Encoding as Text
+import qualified Data.Text.Encoding.Error as Text
 import GHC.Exts (IsList (fromList, toList))
 import qualified GHC.Generics as G
 import GHC.Stack (HasCallStack, withFrozenCallStack)
 import qualified Network.GRPC.HighLevel.Client as GRPC
 import qualified Network.GRPC.HighLevel.Server as GRPC
 import qualified Network.GRPC.LowLevel.Call as GRPC
-import qualified Network.HTTP.Types.Header as HTTP
 import qualified OpenTelemetry.Context as Otel
 import qualified OpenTelemetry.Context.ThreadLocal as Otel
 import qualified OpenTelemetry.Propagator as Otel
 import qualified OpenTelemetry.Trace.Core as Otel
-import qualified Paths_hs_opentelemetry_instrumentation_grpc_haskell
 import qualified Proto3.Suite.DotProto.Generate as Proto3
 
 
@@ -54,24 +50,25 @@ propagatableTraceableClient provider = withFrozenCallStack $ traceableService tr
 
 
 makeTracer :: Otel.TracerProvider -> Otel.Tracer
-makeTracer provider = Otel.makeTracer provider (Otel.InstrumentationLibrary "hs-opentelemetry-instrumentation-grpc-haskell" $ Text.pack $ showVersion Paths_hs_opentelemetry_instrumentation_grpc_haskell.version) (Otel.TracerOptions Nothing)
+makeTracer provider = Otel.makeTracer provider $Otel.detectInstrumentationLibrary Otel.tracerOptions
 
 
 class Traceable service where
-  -- | Wrap each rpc with 'Otel.inSpan'.
-  --
-  -- For example if you have a service like:
-  --
-  -- @
-  -- data Service = Service { rpc1 :: Request -> 'IO' Responce } deriving Generic
-  -- instance 'Traceable' Service
-  -- @
-  --
-  -- then 'traceableService' is equivalent to:
-  --
-  -- @
-  -- 'traceableService' tracer Service { rpc1 } = Service { rpc1 = 'inSpan' tracer "Service.rpc1" rpc1 }
-  -- @
+  {- | Wrap each rpc with 'Otel.inSpan'.
+
+  For example if you have a service like:
+
+  @
+  data Service = Service { rpc1 :: Request -> 'IO' Responce } deriving Generic
+  instance 'Traceable' Service
+  @
+
+  then 'traceableService' is equivalent to:
+
+  @
+  'traceableService' tracer Service { rpc1 } = Service { rpc1 = 'inSpan' tracer "Service.rpc1" rpc1 }
+  @
+  -}
   traceableService :: HasCallStack => Otel.Tracer -> Otel.SpanArguments -> service -> service
   default traceableService :: (G.Generic service, GTraceable (G.Rep service), HasCallStack) => Otel.Tracer -> Otel.SpanArguments -> service -> service
   traceableService tracer args = withFrozenCallStack $ G.to . gTraceableService (Proto3.IsPrefixed True) tracer args . G.from
@@ -96,39 +93,38 @@ instance (GTraceableSelectors f, G.Datatype dc, G.Constructor cc) => GTraceable 
 instance (G.Selector c) => GTraceableSelectors (G.M1 G.S c (G.K1 G.R (request -> IO response))) where
   gTraceableSelectors (Proto3.IsPrefixed prefixed) tracer serviceName args rep@(G.M1 (G.K1 rpc)) =
     let spanName = Text.pack serviceName <> "." <> Text.pack ((if prefixed then drop $ length serviceName else id) $ G.selName rep)
-     in G.M1 $ G.K1 $ Otel.inSpan tracer spanName args . rpc
+    in G.M1 $ G.K1 $ Otel.inSpan tracer spanName args . rpc
 
 
 instance (GTraceableSelectors f, GTraceableSelectors g) => GTraceableSelectors (f G.:*: g) where
   gTraceableSelectors prefixed tracer serviceName args (rep1 G.:*: rep2) =
     let rep1' = gTraceableSelectors prefixed tracer serviceName args rep1
         rep2' = gTraceableSelectors prefixed tracer serviceName args rep2
-     in rep1' G.:*: rep2'
+    in rep1' G.:*: rep2'
 
 
-{- | Convert a propagator for http-types headers to one for grpc-haskell headers.
+{- | Convert a text map propagator to one for grpc-haskell headers.
 
-Note: This is a lossy conversion. The http-types headers are case-insensitive, but the grpc-haskell headers are case-sensitive.
+Note: Values which are not valid UTF-8 are decoded leniently when extracting.
+Injected headers replace the headers with the same names.
 -}
-convertToGrpcPropagator :: Otel.Propagator Otel.Context HTTP.RequestHeaders HTTP.ResponseHeaders -> Otel.Propagator Otel.Context GRPC.MetadataMap GRPC.MetadataMap
-convertToGrpcPropagator Otel.Propagator {propagatorNames, extractor, injector} =
+convertToGrpcPropagator :: Otel.TextMapPropagator -> Otel.Propagator Otel.Context GRPC.MetadataMap GRPC.MetadataMap
+convertToGrpcPropagator Otel.Propagator {propagatorFields, extractor, injector} =
   Otel.Propagator
-    { propagatorNames
-    , extractor = \carrier context -> do
-        let carrier' = grpcMetadataMapToHttpHeaders carrier
-        extractor carrier' context
+    { propagatorFields
+    , extractor = \carrier context ->
+        extractor (grpcMetadataMapToTextMap carrier) context
     , injector = \context carrier -> do
-        let carrier' = grpcMetadataMapToHttpHeaders carrier
-        httpHeadersToGrpcMetadataMap <$> injector context carrier'
+        injected <- fmap (bimap Text.encodeUtf8 Text.encodeUtf8) . Otel.textMapToList <$> injector context Otel.emptyTextMap
+        let injectedNames = fst <$> injected
+        pure $ fromList $ injected <> filter ((`notElem` injectedNames) . fst) (toList carrier)
     }
 
 
-httpHeadersToGrpcMetadataMap :: [(CI ByteString, ByteString)] -> GRPC.MetadataMap
-httpHeadersToGrpcMetadataMap = fromList . fmap (first CI.foldedCase)
-
-
-grpcMetadataMapToHttpHeaders :: GRPC.MetadataMap -> [(CI ByteString, ByteString)]
-grpcMetadataMapToHttpHeaders = fmap (first CI.mk) . toList
+grpcMetadataMapToTextMap :: GRPC.MetadataMap -> Otel.TextMap
+grpcMetadataMapToTextMap = Otel.textMapFromList . fmap (bimap decode decode) . toList
+  where
+    decode = Text.decodeUtf8With Text.lenientDecode
 
 
 class Propagatable service where
@@ -161,14 +157,14 @@ instance (GPropagatable f, GPropagatable g) => GPropagatable (f G.:*: g) where
   gPropagatableService tracer (rep1 G.:*: rep2) =
     let rep1' = gPropagatableService tracer rep1
         rep2' = gPropagatableService tracer rep2
-     in rep1' G.:*: rep2'
+    in rep1' G.:*: rep2'
 
 
-extractor ::
-  Otel.Tracer ->
-  (GRPC.ServerRequest streamType request response -> IO (GRPC.ServerResponse streamType response)) ->
-  GRPC.ServerRequest streamType request response ->
-  IO (GRPC.ServerResponse streamType response)
+extractor
+  :: Otel.Tracer
+  -> (GRPC.ServerRequest streamType request response -> IO (GRPC.ServerResponse streamType response))
+  -> GRPC.ServerRequest streamType request response
+  -> IO (GRPC.ServerResponse streamType response)
 extractor tracer action request = do
   let
     metadata = getMetadata request
@@ -178,10 +174,7 @@ extractor tracer action request = do
       context <- Otel.getContext
       newContext <- Otel.extractor propagator metadata context
       Otel.attachContext newContext
-    do
-      \case
-        Nothing -> void Otel.detachContext
-        Just previousContext -> void (Otel.attachContext previousContext)
+    Otel.detachContext
     do const $ action request
 
 
@@ -192,11 +185,11 @@ getMetadata (GRPC.ServerWriterRequest GRPC.ServerCall {GRPC.metadata} _ _) = met
 getMetadata (GRPC.ServerBiDiRequest GRPC.ServerCall {GRPC.metadata} _ _) = metadata
 
 
-injector ::
-  Otel.Tracer ->
-  (GRPC.ClientRequest streamType request response -> IO (GRPC.ClientResult streamType response)) ->
-  GRPC.ClientRequest streamType request response ->
-  IO (GRPC.ClientResult streamType response)
+injector
+  :: Otel.Tracer
+  -> (GRPC.ClientRequest streamType request response -> IO (GRPC.ClientResult streamType response))
+  -> GRPC.ClientRequest streamType request response
+  -> IO (GRPC.ClientResult streamType response)
 injector tracer action request = do
   let propagator = convertToGrpcPropagator $ Otel.getTracerProviderPropagators $ Otel.getTracerTracerProvider tracer
   context <- Otel.getContext

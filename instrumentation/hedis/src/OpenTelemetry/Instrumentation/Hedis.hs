@@ -361,7 +361,7 @@ module OpenTelemetry.Instrumentation.Hedis (
 
 import qualified Control.Exception.Safe as E
 import Control.Monad.IO.Class (MonadIO (liftIO))
-import Control.Monad.Reader (MonadReader (), ReaderT (ReaderT, runReaderT))
+import Control.Monad.Reader (MonadReader (ask), ReaderT (ReaderT, runReaderT))
 import Data.ByteString (ByteString)
 import qualified Data.HashMap.Strict as H
 import Data.IP (IP)
@@ -372,7 +372,7 @@ import GHC.Stack (HasCallStack)
 import OpenTelemetry.Instrumentation.Hedis.Internal.Action
 import OpenTelemetry.Instrumentation.Hedis.Internal.Wrapper (wrap0, wrap1, wrap2)
 import qualified OpenTelemetry.Trace.Core as Otel (Attribute, SpanArguments (attributes, kind), SpanKind (Client), Tracer, TracerProvider, defaultSpanArguments, getGlobalTracerProvider, inSpan, makeTracer, tracerOptions)
-import qualified OpenTelemetry.Trace.Monad as Otel (MonadTracer, TracerT (TracerT))
+import qualified OpenTelemetry.Trace.Monad as Otel (MonadTracer (getTracer))
 import Text.Read (readMaybe)
 
 
@@ -393,7 +393,10 @@ data Connection = Connection {connectInfo :: Orig.ConnectInfo, originalConnectio
 newtype Redis m a
   = Redis (ReaderT Otel.Tracer m a)
   deriving newtype (Functor, Applicative, Monad, MonadIO, MonadUnliftIO, MonadFail, MonadReader Otel.Tracer)
-  deriving (Otel.MonadTracer) via (Otel.TracerT Otel.Tracer m)
+
+
+instance Monad m => Otel.MonadTracer (Redis m) where
+  getTracer = ask
 
 #if !MIN_VERSION_hedis(0, 15, 1)
 instance {-# OVERLAPPING #-} MonadUnliftIO (Redis Orig.Redis) where
@@ -563,7 +566,7 @@ makeAttributes info@Orig.ConnInfo {Orig.connectHost, Orig.connectPort} =
       case connectPort of
         Orig.PortNumber n -> ("ip_tcp", ("net.peer.port", fromString $ show n))
         Orig.UnixSocket p -> ("other", ("net.sock.peer.port", fromString p))
-   in
+  in
     [ ("db.connection_string", fromString $ showsPrecConnectInfoMasked 0 info "")
     , portAttr
     , (("net.transport", transportAttr))

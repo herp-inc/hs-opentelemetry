@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
 
@@ -29,99 +30,281 @@
 -}
 module OpenTelemetry.Propagator.W3CTraceContext where
 
-import Data.Attoparsec.ByteString.Char8 (
-  Parser,
-  hexadecimal,
-  parseOnly,
-  string,
-  takeWhile,
- )
+import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
-import qualified Data.ByteString.Builder as B
-import qualified Data.ByteString.Lazy as L
-import Data.Char (isHexDigit)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as C8
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import Data.Word (Word8)
-import Network.HTTP.Types (RequestHeaders, ResponseHeaders)
 import qualified OpenTelemetry.Context as Ctxt
-import OpenTelemetry.Propagator (Propagator (..))
+import OpenTelemetry.Propagator (Propagator (..), TextMap, textMapInsert, textMapLookup)
+import OpenTelemetry.Registry (registerTextMapPropagator)
 import OpenTelemetry.Trace.Core (
   Span,
   SpanContext (..),
-  TraceFlags,
   getSpanContext,
   traceFlagsFromWord8,
   traceFlagsValue,
   wrapSpanContext,
  )
-import OpenTelemetry.Trace.Id (Base (..), SpanId, TraceId, baseEncodedToSpanId, baseEncodedToTraceId, spanIdBaseEncodedBuilder, traceIdBaseEncodedBuilder)
-import OpenTelemetry.Trace.TraceState (TraceState, empty)
-import Prelude hiding (takeWhile)
-
-
-{-
-TODO: test against the conformance spec:
-https://github.com/w3c/trace-context
--}
-data TraceParent = TraceParent
-  { version :: {-# UNPACK #-} !Word8
-  , traceId :: {-# UNPACK #-} !TraceId
-  , parentId :: {-# UNPACK #-} !SpanId
-  , traceFlags :: {-# UNPACK #-} !TraceFlags
-  }
-  deriving (Show)
+import OpenTelemetry.Trace.Id (
+  decodeTraceparent,
+  encodeTraceparent,
+ )
+import OpenTelemetry.Trace.TraceState (Key (..), TraceState, Value (..), empty, fromList, toList)
 
 
 {- | Attempt to decode a 'SpanContext' from optional @traceparent@ and @tracestate@ header inputs.
 
  @since 0.0.1.0
 -}
-decodeSpanContext ::
-  -- | @traceparent@ header value
-  Maybe ByteString ->
-  -- | @tracestate@ header value
-  Maybe ByteString ->
-  Maybe SpanContext
+decodeSpanContext
+  :: Maybe ByteString
+  -- ^ @traceparent@ header value
+  -> Maybe ByteString
+  -- ^ @tracestate@ header value
+  -> Maybe SpanContext
 decodeSpanContext Nothing _ = Nothing
 decodeSpanContext (Just traceparentHeader) mTracestateHeader = do
-  TraceParent {..} <- decodeTraceparentHeader traceparentHeader
-  ts <- case mTracestateHeader of
-    Nothing -> pure empty
-    Just tracestateHeader -> pure $ decodeTracestateHeader tracestateHeader
-  pure $
+  (_, tid, sid, fl) <- decodeTraceparent traceparentHeader
+  let ts = case mTracestateHeader of
+        Nothing -> empty
+        Just tracestateHeader -> decodeTraceState tracestateHeader
+  pure $!
     SpanContext
-      { traceFlags = traceFlags
+      { traceFlags = traceFlagsFromWord8 fl
       , isRemote = True
-      , traceId = traceId
-      , spanId = parentId
+      , traceId = tid
+      , spanId = sid
       , traceState = ts
       }
+
+
+{- | Parse a W3C tracestate header value into a 'TraceState'.
+
+Format: @OWS list-member *( OWS "," OWS list-member ) OWS@
+
+See: https://www.w3.org/TR/trace-context/#tracestate-header
+
+Returns 'empty' on parse failure.
+
+@since 0.1.0.0
+-}
+decodeTraceState :: ByteString -> TraceState
+decodeTraceState = parseTraceState
+
+
+{- | Parse a W3C tracestate header value.
+
+Invalid list-members are skipped per W3C Trace Context §3.3.1:
+\"Invalid tracestate entries MAY also be discarded.\"
+Returns 'empty' when nothing valid remains.
+
+@since 0.1.0.0
+-}
+parseTraceState :: ByteString -> TraceState
+parseTraceState bs =
+  let !trimmed = C8.dropWhile isOWS bs
+  in if BS.null trimmed
+       then empty
+       else fromList (go trimmed [])
   where
-    decodeTraceparentHeader :: ByteString -> Maybe TraceParent
-    decodeTraceparentHeader tp = case parseOnly traceparentParser tp of
-      Left _ -> Nothing
-      Right ok -> Just ok
+    go !remaining !acc
+      | BS.null remaining = reverse acc
+      | otherwise =
+          case scanMember remaining of
+            Right (!pair, !rest) ->
+              let !rest' = skipCommaOWS rest
+              in go rest' (pair : acc)
+            Left _err ->
+              let !rest = skipToNextMember remaining
+              in go rest acc
 
-    decodeTracestateHeader :: ByteString -> TraceState
-    decodeTracestateHeader _ = empty
+    scanMember :: ByteString -> Either String ((Key, Value), ByteString)
+    scanMember !input = do
+      (!key, !afterKey) <- scanKey input
+      if BS.null afterKey || BS.index afterKey 0 /= 0x3d
+        then Left "expected '=' after key"
+        else do
+          let !valStart = BS.drop 1 afterKey
+          (!val, !afterVal) <- scanValue valStart
+          Right ((Key (TE.decodeUtf8 key), Value (TE.decodeUtf8 val)), afterVal)
+
+    skipToNextMember :: ByteString -> ByteString
+    skipToNextMember !input =
+      case C8.elemIndex ',' input of
+        Nothing -> BS.empty
+        Just idx -> C8.dropWhile isOWS (BS.drop (idx + 1) input)
+
+    scanKey :: ByteString -> Either String (ByteString, ByteString)
+    scanKey !input =
+      let !keyLen = BS.length (C8.takeWhile isTracestateKeyChar input)
+      in if keyLen == 0
+           then Left "empty tracestate key"
+           else
+             let !keyBs = BS.take keyLen input
+             in if keyLen > 256
+                  then Left "tracestate key too long"
+                  else validateKey keyBs >> Right (keyBs, BS.drop keyLen input)
+
+    validateKey :: ByteString -> Either String ()
+    validateKey !keyBs =
+      case C8.elemIndex '@' keyBs of
+        Nothing ->
+          unless (isLcAlpha (BS.index keyBs 0)) $
+            Left "simple tracestate key must start with a-z"
+        Just atIdx -> do
+          let !tenantPart = BS.take atIdx keyBs
+              !systemPart = BS.drop (atIdx + 1) keyBs
+          when (BS.null tenantPart) $ Left "empty tenant-id in multi-tenant key"
+          when (BS.null systemPart) $ Left "empty system-id in multi-tenant key"
+          unless (isLcAlphaOrDigit (BS.index tenantPart 0)) $ Left "tenant-id must start with a-z or 0-9"
+          unless (isLcAlpha (BS.index systemPart 0)) $ Left "system-id must start with a-z"
+          when (C8.elem '@' systemPart) $ Left "multiple '@' in tracestate key"
+          when (BS.length tenantPart > 241) $ Left "tenant-id too long"
+          when (BS.length systemPart > 14) $ Left "system-id too long"
+
+    isLcAlpha :: Word8 -> Bool
+    isLcAlpha w = w >= 0x61 && w <= 0x7a
+
+    isLcAlphaOrDigit :: Word8 -> Bool
+    isLcAlphaOrDigit w = isLcAlpha w || (w >= 0x30 && w <= 0x39)
+
+    scanValue :: ByteString -> Either String (ByteString, ByteString)
+    scanValue !input =
+      let !valLen = BS.length (C8.takeWhile isTracestateValueChar input)
+      in if valLen == 0
+           then Left "empty tracestate value"
+           else
+             let !raw = BS.take valLen input
+                 !stripped = fst (BS.spanEnd isOWSByte raw)
+             in if BS.null stripped
+                  then Left "tracestate value is only whitespace"
+                  else
+                    if BS.length stripped > 256
+                      then Left "tracestate value too long"
+                      else Right (stripped, BS.drop valLen input)
+
+    skipCommaOWS :: ByteString -> ByteString
+    skipCommaOWS !input =
+      let !s1 = C8.dropWhile isOWS input
+      in if BS.null s1
+           then s1
+           else
+             if BS.index s1 0 == 0x2c -- ','
+               then C8.dropWhile isOWS (BS.drop 1 s1)
+               else s1
 
 
-traceparentParser :: Parser TraceParent
-traceparentParser = do
-  version <- hexadecimal
-  _ <- string "-"
-  traceIdBs <- takeWhile isHexDigit
-  traceId <- case baseEncodedToTraceId Base16 traceIdBs of
-    Left err -> fail err
-    Right ok -> pure ok
-  _ <- string "-"
-  parentIdBs <- takeWhile isHexDigit
-  parentId <- case baseEncodedToSpanId Base16 parentIdBs of
-    Left err -> fail err
-    Right ok -> pure ok
-  _ <- string "-"
-  traceFlags <- traceFlagsFromWord8 <$> hexadecimal
-  -- Intentionally not consuming end of input in case of version > 0
-  pure $ TraceParent {..}
+isOWS :: Char -> Bool
+isOWS c = c == ' ' || c == '\t'
+
+
+isOWSByte :: Word8 -> Bool
+isOWSByte w = w == 0x20 || w == 0x09
+
+
+isTracestateKeyChar :: Char -> Bool
+isTracestateKeyChar c =
+  (c >= 'a' && c <= 'z')
+    || (c >= '0' && c <= '9')
+    || c == '_'
+    || c == '-'
+    || c == '*'
+    || c == '/'
+    || c == '@'
+
+
+isTracestateValueChar :: Char -> Bool
+isTracestateValueChar c =
+  c == ' ' || (c >= '!' && c <= '+') || (c >= '-' && c <= '<') || (c >= '>' && c <= '~')
+
+
+-- | Encode TraceState to W3C tracestate header format
+encodeTraceState :: TraceState -> ByteString
+encodeTraceState ts =
+  let pairs = toList ts
+      -- Limit to 32 entries as per spec
+      limitedPairs = take 32 pairs
+      encodedPairs = map (\(Key k, Value v) -> TE.encodeUtf8 k <> "=" <> TE.encodeUtf8 v) limitedPairs
+  in C8.intercalate "," encodedPairs
+
+
+{- | Encode TraceState for non-HTTP contexts (like OTLP binary format).
+
+ This function preserves all tracestate entries without applying HTTP header
+ constraints like the 32-entry limit. Use this for binary protocols where
+ the full tracestate should be preserved.
+
+ @since 0.0.1.5
+-}
+encodeTraceStateFull :: TraceState -> ByteString
+encodeTraceStateFull ts =
+  let pairs = toList ts
+      encodedPairs = map (\(Key k, Value v) -> TE.encodeUtf8 k <> "=" <> TE.encodeUtf8 v) pairs
+  in C8.intercalate "," encodedPairs
+
+
+{- | Split a TraceState into multiple tracestate header values based on size constraints.
+
+ This function respects the W3C recommendation that vendors should propagate at least
+ 512 characters, while following RFC7230 rules for splitting header fields.
+
+ When splitting is needed:
+ - Entries larger than 128 characters are removed first (as per W3C spec)
+ - Remaining entries are split to keep each header under the size limit
+ - Entry order is preserved within each header
+
+ @since 0.0.1.5
+-}
+encodeTraceStateMultiple
+  :: Int
+  -- ^ Maximum size per header (e.g., 512 for minimum recommended size)
+  -> TraceState
+  -> [ByteString]
+  -- ^ List of tracestate header values
+encodeTraceStateMultiple maxSize ts =
+  let pairs = toList ts
+      -- Limit to 32 entries as per spec, then filter out oversized entries
+      limitedPairs = take 32 pairs
+      filteredPairs = filter (\(Key k, Value v) -> T.length k + T.length v + 1 <= 128) limitedPairs
+      encodedPairs = map (\(Key k, Value v) -> TE.encodeUtf8 k <> "=" <> TE.encodeUtf8 v) filteredPairs
+  in splitIntoHeaders maxSize encodedPairs
+  where
+    splitIntoHeaders :: Int -> [ByteString] -> [ByteString]
+    splitIntoHeaders _ [] = []
+    splitIntoHeaders limit entries =
+      let (currentHeader, remaining) = buildHeader limit entries []
+      in if C8.null currentHeader
+           then []
+           else currentHeader : splitIntoHeaders limit remaining
+
+    buildHeader :: Int -> [ByteString] -> [ByteString] -> (ByteString, [ByteString])
+    buildHeader _ [] acc = (C8.intercalate "," (reverse acc), [])
+    buildHeader limit (entry : rest) acc =
+      let currentSize = if null acc then 0 else sum (map C8.length acc) + length acc - 1
+          newSize = currentSize + C8.length entry + if null acc then 0 else 1
+      in if newSize <= limit || null acc -- Always include at least one entry
+           then buildHeader limit rest (entry : acc)
+           else (C8.intercalate "," (reverse acc), entry : rest)
+
+
+{- | Combine multiple tracestate header values into a single TraceState.
+
+ This function implements RFC7230 Section 3.2.2 rules for combining multiple
+ header fields with the same name. Header values are combined with commas
+ in the order provided.
+
+ Invalid entries are skipped with a fallback to empty TraceState on complete failure.
+
+ @since 0.0.1.5
+-}
+decodeTraceStateMultiple :: [ByteString] -> TraceState
+decodeTraceStateMultiple headers =
+  let nonEmptyHeaders = filter (not . C8.all (\c -> c == ' ' || c == '\t')) headers
+      combinedHeader = C8.intercalate "," nonEmptyHeaders
+  in if C8.null combinedHeader then empty else parseTraceState combinedHeader
 
 
 {- | Encoded the given 'Span' into a @traceparent@, @tracestate@ tuple.
@@ -131,43 +314,42 @@ traceparentParser = do
 encodeSpanContext :: Span -> IO (ByteString, ByteString)
 encodeSpanContext s = do
   ctxt <- getSpanContext s
-  -- TODO tracestate
-  pure (L.toStrict $ B.toLazyByteString $ traceparentHeader ctxt, "")
-  where
-    traceparentHeader SpanContext {..} =
-      -- version
-      B.word8HexFixed 0
-        <> B.char7 '-'
-        <> traceIdBaseEncodedBuilder Base16 traceId
-        <> B.char7 '-'
-        <> spanIdBaseEncodedBuilder Base16 spanId
-        <> B.char7 '-'
-        <> B.word8HexFixed (traceFlagsValue traceFlags)
+  let !tp = encodeTraceparent 0 (traceId ctxt) (spanId ctxt) (traceFlagsValue (traceFlags ctxt))
+  pure (tp, encodeTraceState (traceState ctxt))
 
 
 {- | Propagate trace context information via headers using the w3c specification format
 
  @since 0.0.1.0
 -}
-w3cTraceContextPropagator :: Propagator Ctxt.Context RequestHeaders ResponseHeaders
+w3cTraceContextPropagator :: Propagator Ctxt.Context TextMap TextMap
 w3cTraceContextPropagator = Propagator {..}
   where
-    propagatorNames = ["tracecontext"]
+    propagatorFields = ["traceparent", "tracestate"]
 
-    extractor hs c = do
-      let traceParentHeader = Prelude.lookup "traceparent" hs
-          traceStateHeader = Prelude.lookup "tracestate" hs
-          mspanContext = decodeSpanContext traceParentHeader traceStateHeader
+    extractor tm c = do
+      let traceParentHeader = TE.encodeUtf8 <$> textMapLookup "traceparent" tm
+          combinedTraceState = TE.encodeUtf8 <$> textMapLookup "tracestate" tm
+          mspanContext = decodeSpanContext traceParentHeader combinedTraceState
       pure $! case mspanContext of
         Nothing -> c
         Just s -> Ctxt.insertSpan (wrapSpanContext (s {isRemote = True})) c
 
-    injector c hs = case Ctxt.lookupSpan c of
-      Nothing -> pure hs
+    injector c tm = case Ctxt.lookupSpan c of
+      Nothing -> pure tm
       Just s -> do
         (traceParentHeader, traceStateHeader) <- encodeSpanContext s
-        pure
-          ( ("traceparent", traceParentHeader)
-              : ("tracestate", traceStateHeader)
-              : hs
-          )
+        pure $
+          textMapInsert "traceparent" (TE.decodeUtf8 traceParentHeader) $
+            textMapInsert "tracestate" (TE.decodeUtf8 traceStateHeader) $
+              tm
+
+
+{- | Register the W3C Trace Context propagator under the name
+@\"tracecontext\"@ in the global registry.
+
+@since 0.1.0.0
+-}
+registerW3CTraceContextPropagator :: IO ()
+registerW3CTraceContextPropagator =
+  registerTextMapPropagator "tracecontext" w3cTraceContextPropagator

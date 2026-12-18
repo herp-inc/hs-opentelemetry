@@ -16,12 +16,12 @@ import Control.Monad.IO.Class (liftIO)
 import qualified Data.ByteString.Char8 as BS
 import GHC.Stack (HasCallStack)
 import qualified Network.HTTP.Client as HTTP
-import OpenTelemetry.Instrumentation.Amazonka
-import OpenTelemetry.Instrumentation.HttpClient
+import OpenTelemetry.Instrumentation.Amazonka (instrumentEnv)
+import OpenTelemetry.Instrumentation.HttpClient (httpClientInstrumentationConfig, newTracedManager)
 import OpenTelemetry.Trace (
   defaultSpanArguments,
   inSpan,
-  initializeTracerProvider,
+  initializeGlobalTracerProvider,
   makeTracer,
   shutdownTracerProvider,
   tracerOptions,
@@ -32,18 +32,17 @@ import System.IO (hFlush, stdout)
 main :: HasCallStack => IO ()
 main =
   bracket
-    initializeTracerProvider
-    shutdownTracerProvider
+    initializeGlobalTracerProvider
+    (\tracerProvider -> void $ shutdownTracerProvider tracerProvider Nothing)
     $ \tracerProvider -> runResourceT $ do
       let tracer = makeTracer tracerProvider "aws-s3-example" tracerOptions
       bytes <- inSpan tracer "main" defaultSpanArguments $ do
-        httpClient <- liftIO . HTTP.newManager =<< appendModifierToSettings tracerProvider HTTP.defaultManagerSettings
+        httpClient <- liftIO $ newTracedManager httpClientInstrumentationConfig HTTP.defaultManagerSettings
         awsEnv@Amazonka.Env {Amazonka.Env.overrides} <- Amazonka.discover =<< Amazonka.newEnvNoAuthFromManager httpClient
-        awsEnv' <- appendHooksToEnv tracerProvider awsEnv
-        let awsEnv'' = awsEnv' {Amazonka.Env.overrides = overridesServiceForLocalstack . overrides}
+        let awsEnv' = instrumentEnv tracer awsEnv {Amazonka.Env.overrides = overridesServiceForLocalstack . overrides}
         Amazonka.S3.GetObject.GetObjectResponse' {Amazonka.S3.GetObject.body = responseBody} <-
           Amazonka.send
-            awsEnv''
+            awsEnv'
             $ Amazonka.S3.newGetObject (Amazonka.S3.BucketName "aws-s3-example")
             $ Amazonka.S3.ObjectKey "README.md"
         [bytes] <- responseBody `Amazonka.sinkBody` sinkList

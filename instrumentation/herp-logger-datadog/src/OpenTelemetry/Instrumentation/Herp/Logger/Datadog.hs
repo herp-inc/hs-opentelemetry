@@ -3,6 +3,7 @@
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedLists #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TupleSections #-}
 
 {- | This is herp-logger with connections of OpenTelemetry Traces and Logs.
@@ -24,7 +25,6 @@ import qualified Data.Aeson.Types as Aeson
 import Data.Maybe (maybeToList)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Data.Version (showVersion)
 import qualified Herp.Logger as Orig
 import qualified Herp.Logger.Payload as Orig
 import qualified OpenTelemetry.Attributes as Otel
@@ -35,7 +35,6 @@ import qualified OpenTelemetry.Resource as Otel
 import qualified OpenTelemetry.SemanticConventions as Otel
 import qualified OpenTelemetry.Trace.Core as Otel
 import qualified OpenTelemetry.Vendor.Datadog as Datadog
-import Paths_hs_opentelemetry_instrumentation_herp_logger_datadog (version)
 
 
 appendHooksToConfig :: Otel.TracerProvider -> Orig.LoggerConfig -> Orig.LoggerConfig
@@ -52,7 +51,7 @@ logHook provider hook logger payload = do
     tracer =
       Otel.makeTracer
         provider
-        (Otel.InstrumentationLibrary "hs-opentelemetry-instrumentation-herp-logger-datadog" $ Text.pack $ showVersion version)
+        $Otel.detectInstrumentationLibrary
         Otel.tracerOptions
   context <- Otel.getContext
   payload' <- datadogPayload (Otel.getTracerTracerProvider tracer) $ Otel.lookupSpan context
@@ -73,14 +72,14 @@ datadogPayload tracerProvider maybeSpan = do
   let
     attributes = Otel.getMaterializedResourcesAttributes $ Otel.getTracerProviderResources tracerProvider
     maybeEnv :: Maybe Text
-    maybeEnv = Otel.lookupByKey Datadog.envKey $ Otel.getAttributes attributes
+    maybeEnv = Otel.lookupByKey Datadog.envKey $ Otel.getAttributeMap attributes
     maybeService =
-      ( Otel.lookupByKey Datadog.serviceKey (Otel.getAttributes attributes)
+      ( Otel.lookupByKey Datadog.serviceKey (Otel.getAttributeMap attributes)
           <|>
           -- "service.name" is the same key in the OpenTelemetry.Resource.Service module
-          Otel.lookupByKey Otel.peer_service (Otel.getAttributes attributes)
+          Otel.lookupByKey Otel.peer_service (Otel.getAttributeMap attributes)
       )
-    maybeVersion = Otel.lookupByKey Datadog.versionKey (Otel.getAttributes attributes)
+    maybeVersion = Otel.lookupByKey Datadog.versionKey (Otel.getAttributeMap attributes)
   pure $
     (\payloadObject -> mempty {Orig.payloadObject}) $
       Aeson.fromList $

@@ -1,12 +1,12 @@
 cabal-version: 1.12
 
--- This file has been generated from package.yaml by hpack version 0.34.7.
+-- This file has been generated from package.yaml by hpack version 0.38.3.
 --
 -- see: https://github.com/sol/hpack
 
-name:           hspec-example
-version:        0.0.0
-build-type:     Simple
+name:          hspec-example
+version:       0.0.0
+build-type:    Simple
 
 library
   exposed-modules:
@@ -17,14 +17,7 @@ library
       src
   ghc-options: -Wall
   build-depends:
-      base
-    , hs-opentelemetry-api
-    , hs-opentelemetry-exporter-handle
-    , hs-opentelemetry-instrumentation-hspec
-    , hs-opentelemetry-sdk
-    , hspec
-    , text
-    , unliftio
+      base >=4.7 && <5
   default-language: Haskell2010
 
 test-suite test
@@ -36,13 +29,13 @@ test-suite test
       Paths_hspec_example
   hs-source-dirs:
       test
-  ghc-options: -Wall
+  ghc-options: -Wall -threaded -rtsopts -with-rtsopts=-N
   build-depends:
-      base
-    , hs-opentelemetry-api
-    , hs-opentelemetry-exporter-handle
-    , hs-opentelemetry-instrumentation-hspec
-    , hs-opentelemetry-sdk
+      base >=4.7 && <5
+    , hs-opentelemetry-api ==1.0.*
+    , hs-opentelemetry-exporter-handle ==1.0.*
+    , hs-opentelemetry-instrumentation-hspec ==1.0.*
+    , hs-opentelemetry-sdk ==1.0.*
     , hspec
     , hspec-example
     , text

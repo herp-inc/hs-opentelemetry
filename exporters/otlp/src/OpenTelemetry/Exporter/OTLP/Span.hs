@@ -33,6 +33,7 @@
 module OpenTelemetry.Exporter.OTLP.Span (
   -- * Initializing the exporter
   otlpExporter,
+  otlpExporterWithResponseLimit,
 
   -- * Configuring the exporter
   OTLPExporterConfig (..),
@@ -43,6 +44,9 @@ module OpenTelemetry.Exporter.OTLP.Span (
   -- * Default local endpoints
   otlpExporterHttpEndpoint,
   otlpExporterGRpcEndpoint,
+
+  -- * Protobuf conversion (testing)
+  immutableSpansToProtobuf,
 ) where
 
 import Codec.Compression.GZip
@@ -50,12 +54,14 @@ import Control.Applicative ((<|>))
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeAsyncException (..), SomeException (..), fromException, throwIO, try)
 import Control.Monad.IO.Class
-import Data.Bits (shiftL)
+import Data.Bits (shiftL, (.|.))
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as L
 import qualified Data.CaseInsensitive as CI
+import Data.Char (toLower)
 import Data.HashMap.Strict (HashMap)
 import qualified Data.HashMap.Strict as H
+import Data.IORef (readIORef)
 import Data.Maybe
 import Data.ProtoLens.Encoding
 import Data.ProtoLens.Message
@@ -64,15 +70,20 @@ import qualified Data.Text.Encoding as T
 import Data.Vector (Vector)
 import qualified Data.Vector as V
 import qualified Data.Vector as Vector
+import qualified Data.Word
 import Lens.Micro
 import Network.HTTP.Client
-import qualified Network.HTTP.Client as HTTPClient
-import Network.HTTP.Simple (httpBS)
 import Network.HTTP.Types.Header
 import Network.HTTP.Types.Status
 import OpenTelemetry.Attributes
 import qualified OpenTelemetry.Baggage as Baggage
+import OpenTelemetry.Common (optionalTimestampToMaybe)
+import OpenTelemetry.Environment
+import OpenTelemetry.Exporter.OTLP.HTTP (defaultMaxResponseBytes, httpWithResponseLimit)
+import qualified OpenTelemetry.Exporter.OTLP.Internal.Config as Config
 import OpenTelemetry.Exporter.Span
+import OpenTelemetry.Internal.Common.Types (FlushResult (..), ShutdownResult (..))
+import OpenTelemetry.Propagator.W3CTraceContext (encodeTraceStateFull)
 import OpenTelemetry.Resource
 import OpenTelemetry.Trace.Core (timestampNanoseconds)
 import qualified OpenTelemetry.Trace.Core as OT
@@ -80,37 +91,37 @@ import OpenTelemetry.Trace.Id (spanIdBytes, traceIdBytes)
 import OpenTelemetry.Util
 import Proto.Opentelemetry.Proto.Collector.Trace.V1.TraceService (ExportTraceServiceRequest)
 import Proto.Opentelemetry.Proto.Common.V1.Common
-import Proto.Opentelemetry.Proto.Common.V1.Common_Fields
-import Proto.Opentelemetry.Proto.Trace.V1.Trace (InstrumentationLibrarySpans, Span, Span'Event, Span'Link, Span'SpanKind (Span'SPAN_KIND_CLIENT, Span'SPAN_KIND_CONSUMER, Span'SPAN_KIND_INTERNAL, Span'SPAN_KIND_PRODUCER, Span'SPAN_KIND_SERVER), Status'StatusCode (Status'STATUS_CODE_ERROR, Status'STATUS_CODE_OK, Status'STATUS_CODE_UNSET))
-import Proto.Opentelemetry.Proto.Trace.V1.Trace_Fields
+import qualified Proto.Opentelemetry.Proto.Common.V1.Common_Fields as Common_Fields
+import Proto.Opentelemetry.Proto.Trace.V1.Trace
+import qualified Proto.Opentelemetry.Proto.Trace.V1.Trace_Fields as Trace_Fields
 import System.Environment
+import qualified System.IO as IO
 import Text.Read (readMaybe)
 
 
-data CompressionFormat = None | GZip
+-- | Initial the OTLP 'Exporter'
+otlpExporter :: (MonadIO m) => OTLPExporterConfig -> m SpanExporter
+otlpExporter = otlpExporterWithResponseLimit defaultMaxResponseBytes
 
 
-data Protocol {- GRpc | HttpJson | -}
-  = -- | Note: grpc and http/json will likely be supported eventually,
-    -- but not yet.
-    HttpProtobuf
+{- | Configure the maximum decompressed HTTP response size without changing
+the existing config record. Oversized responses fail without retrying.
+-}
+otlpExporterWithResponseLimit :: (MonadIO m) => Int -> OTLPExporterConfig -> m SpanExporter
+otlpExporterWithResponseLimit = httpOtlpExporter
 
 
-otlpExporterHttpEndpoint :: C.ByteString
-otlpExporterHttpEndpoint = "http://localhost:4318"
-
-
-otlpExporterGRpcEndpoint :: C.ByteString
-otlpExporterGRpcEndpoint = "http://localhost:4317"
-
+--------------------------------------------------------------------------------
+-- OTLP Exporter configuration.
+--------------------------------------------------------------------------------
 
 data OTLPExporterConfig = OTLPExporterConfig
   { otlpEndpoint :: Maybe String
   , otlpTracesEndpoint :: Maybe String
   , otlpMetricsEndpoint :: Maybe String
-  , otlpInsecure :: Maybe Bool
-  , otlpSpanInsecure :: Maybe Bool
-  , otlpMetricInsecure :: Maybe Bool
+  , otlpInsecure :: Bool
+  , otlpSpanInsecure :: Bool
+  , otlpMetricInsecure :: Bool
   , otlpCertificate :: Maybe FilePath
   , otlpTracesCertificate :: Maybe FilePath
   , otlpMetricCertificate :: Maybe FilePath
@@ -121,9 +132,11 @@ data OTLPExporterConfig = OTLPExporterConfig
   , otlpTracesCompression :: Maybe CompressionFormat
   , otlpMetricsCompression :: Maybe CompressionFormat
   , otlpTimeout :: Maybe Int
-  -- ^ Measured in seconds
+  -- ^ Measured in milliseconds.
   , otlpTracesTimeout :: Maybe Int
+  -- ^ Measured in milliseconds.
   , otlpMetricsTimeout :: Maybe Int
+  -- ^ Measured in milliseconds.
   , otlpProtocol :: Maybe Protocol
   , otlpTracesProtocol :: Maybe Protocol
   , otlpMetricsProtocol :: Maybe Protocol
@@ -136,95 +149,141 @@ loadExporterEnvironmentVariables = liftIO $ do
     <$> lookupEnv "OTEL_EXPORTER_OTLP_ENDPOINT"
     <*> lookupEnv "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
     <*> lookupEnv "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
-    <*> (fmap (== "true") <$> lookupEnv "OTEL_EXPORTER_OTLP_INSECURE")
-    <*> (fmap (== "true") <$> lookupEnv "OTEL_EXPORTER_OTLP_SPAN_INSECURE")
-    <*> (fmap (== "true") <$> lookupEnv "OTEL_EXPORTER_OTLP_METRIC_INSECURE")
+    <*> lookupBooleanEnv "OTEL_EXPORTER_OTLP_INSECURE"
+    <*> lookupBooleanEnv "OTEL_EXPORTER_OTLP_SPAN_INSECURE"
+    <*> lookupBooleanEnv "OTEL_EXPORTER_OTLP_METRIC_INSECURE"
     <*> lookupEnv "OTEL_EXPORTER_OTLP_CERTIFICATE"
     <*> lookupEnv "OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE"
     <*> lookupEnv "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE"
-    <*> (fmap decodeHeaders <$> lookupEnv "OTEL_EXPORTER_OTLP_HEADERS")
-    <*>
-    -- TODO lookupEnv "OTEL_EXPORTER_OTLP_TRACES_HEADERS" <*>
-    pure Nothing
-    <*>
-    -- TODO lookupEnv "OTEL_EXPORTER_OTLP_METRICS_HEADERS" <*>
-    pure Nothing
-    <*>
-    -- TODO lookupEnv  <*>
-    ( fmap
-        ( \case
-            "gzip" -> GZip
-            "none" -> None
-            -- TODO
-            _ -> None
-        )
-        <$> lookupEnv "OTEL_EXPORTER_OTLP_COMPRESSION"
-    )
-    <*>
-    -- TODO lookupEnv "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION" <*>
-    pure Nothing
-    <*>
-    -- TODO lookupEnv "OTEL_EXPORTER_OTLP_METRICS_COMPRESSION" <*>
-    pure Nothing
-    <*>
-    -- TODO lookupEnv "OTEL_EXPORTER_OTLP_TIMEOUT" <*>
-    pure Nothing
-    <*>
-    -- TODO lookupEnv "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT" <*>
-    pure Nothing
-    <*>
-    -- TODO lookupEnv "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT" <*>
-    pure Nothing
-    <*>
-    -- TODO lookupEnv "OTEL_EXPORTER_OTLP_PROTOCOL" <*>
-    pure Nothing
-    <*>
-    -- TODO lookupEnv "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL" <*>
-    pure Nothing
-    <*>
-    -- TODO lookupEnv "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL"
-    pure Nothing
+    <*> (traverse decodeHeaders =<< lookupEnv "OTEL_EXPORTER_OTLP_HEADERS")
+    <*> (traverse decodeHeaders =<< lookupEnv "OTEL_EXPORTER_OTLP_TRACES_HEADERS")
+    <*> (traverse decodeHeaders =<< lookupEnv "OTEL_EXPORTER_OTLP_METRICS_HEADERS")
+    <*> (traverse readCompressionFormat =<< lookupEnv "OTEL_EXPORTER_OTLP_COMPRESSION")
+    <*> (traverse readCompressionFormat =<< lookupEnv "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION")
+    <*> (traverse readCompressionFormat =<< lookupEnv "OTEL_EXPORTER_OTLP_METRICS_COMPRESSION")
+    <*> (traverse readTimeout =<< lookupEnv "OTEL_EXPORTER_OTLP_TIMEOUT")
+    <*> (traverse readTimeout =<< lookupEnv "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT")
+    <*> (traverse readTimeout =<< lookupEnv "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT")
+    <*> (traverse readProtocol =<< lookupEnv "OTEL_EXPORTER_OTLP_PROTOCOL")
+    <*> (traverse readProtocol =<< lookupEnv "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL")
+    <*> (traverse readProtocol =<< lookupEnv "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL")
   where
     decodeHeaders hsString = case Baggage.decodeBaggageHeader $ C.pack hsString of
-      Left _ -> mempty
+      Left err -> do
+        putWarningLn $ "Warning: failed to parse OTEL_EXPORTER_OTLP_HEADERS: " <> show err
+        pure mempty
       Right baggageFmt ->
-        (\(k, v) -> (CI.mk $ Baggage.tokenValue k, T.encodeUtf8 $ Baggage.value v)) <$> H.toList (Baggage.values baggageFmt)
+        pure $ (\(k, v) -> (CI.mk $ Baggage.tokenValue k, T.encodeUtf8 $ Baggage.value v)) <$> H.toList (Baggage.values baggageFmt)
 
 
-protobufMimeType :: C.ByteString
-protobufMimeType = "application/x-protobuf"
+{- |
+The OpenTelemetry Protocol Compression Format.
+-}
+data CompressionFormat
+  = None
+  | GZip
 
 
--- | Initial the OTLP 'Exporter'
-otlpExporter :: (MonadIO m) => OTLPExporterConfig -> m SpanExporter
-otlpExporter conf = do
-  -- TODO, url parsing is janky
-  -- TODO configurable retryDelay, maximum retry counts
-  let
-    defaultHost = "http://localhost:4318"
-    host = fromMaybe defaultHost $ otlpEndpoint conf
-  req <- liftIO $ parseRequest (host <> "/v1/traces")
+{- |
+Internal helper.
+Read the `CompressionFormat` from a `String`.
+Defaults to `None` for unsupported values.
+-}
+readCompressionFormat :: (MonadIO m) => String -> m CompressionFormat
+readCompressionFormat compressionFormat =
+  compressionFormat & fmap toLower & \case
+    "gzip" -> pure GZip
+    "none" -> pure None
+    _ -> do
+      putWarningLn $ "Warning: unsupported compression format '" <> compressionFormat <> "'"
+      pure None
 
-  let (encodingHeader, encoder) =
-        maybe
-          (id, id)
-          ( \case
-              None -> (id, id)
-              GZip -> (((hContentEncoding, "gzip") :), compress)
-          )
-          (otlpTracesCompression conf <|> otlpCompression conf)
 
-      baseReqHeaders =
-        encodingHeader $
-          (hContentType, protobufMimeType)
-            : (hAcceptEncoding, protobufMimeType)
-            : fromMaybe [] (otlpHeaders conf)
-            ++ fromMaybe [] (otlpTracesHeaders conf)
-            ++ requestHeaders req
-      baseReq =
+{- |
+The OpenTelemetry Protocol. Either HTTP/Protobuf or gRPC.
+
+Note: gRPC and HTTP/JSON will likely be supported eventually, but not yet.
+-}
+data Protocol {- GRpc | HttpJson | -}
+  = HttpProtobuf
+
+
+{- |
+Internal helper.
+Read a `Protocol` from a `String`.
+Defaults to `HttpProtobuf` for unsupported values.
+-}
+readProtocol :: (MonadIO m) => String -> m Protocol
+readProtocol protocol =
+  protocol & fmap toLower & \case
+    "http/protobuf" -> pure HttpProtobuf
+    _ -> do
+      putWarningLn $ "Warning: unsupported protocol '" <> protocol <> "'"
+      pure HttpProtobuf
+
+
+{- |
+Internal helper.
+Read a timeout from a `String`.
+-}
+readTimeout :: (MonadIO m) => String -> m Int
+readTimeout timeout =
+  case readMaybe timeout of
+    Just timeoutInt | timeoutInt >= 0 -> pure timeoutInt
+    _otherwise -> do
+      putWarningLn $ "Warning: unsupported timeout '" <> timeout <> "'"
+      pure defaultExporterTimeout
+
+
+{- |
+Internal helper.
+The default OTLP timeout in milliseconds.
+-}
+defaultExporterTimeout :: Int
+defaultExporterTimeout = 10_000
+
+
+{- |
+The default OTLP HTTP endpoint.
+-}
+otlpExporterHttpEndpoint :: C.ByteString
+otlpExporterHttpEndpoint = "http://localhost:4318"
+
+
+{- |
+The default OTLP gRPC endpoint.
+-}
+otlpExporterGRpcEndpoint :: C.ByteString
+otlpExporterGRpcEndpoint = "http://localhost:4317"
+
+
+{- |
+Internal helper.
+Print a warning to stderr
+-}
+putWarningLn :: (MonadIO m) => String -> m ()
+putWarningLn = liftIO . IO.hPutStrLn IO.stderr
+
+
+--------------------------------------------------------------------------------
+-- OTLP Exporter using HTTP/Protobuf.
+--------------------------------------------------------------------------------
+
+{- |
+Internal helper.
+Construct a `SpanExporter` that uses HTTP/Protobuf.
+-}
+httpOtlpExporter :: (MonadIO m) => Int -> OTLPExporterConfig -> m SpanExporter
+httpOtlpExporter responseLimit conf = do
+  -- TODO url parsing is jankym
+  -- TODO make retryDelay and maximum retry counts configurable
+  req <- liftIO $ parseRequest (Config.httpSignalEndpointUrlFromBase (otlpTracesEndpoint conf) (otlpEndpoint conf) "/v1/traces")
+  let (encodingHeaders, encoder) = httpCompression conf
+  let baseReq =
         req
           { method = "POST"
-          , requestHeaders = baseReqHeaders
+          , requestHeaders = encodingHeaders <> httpBaseHeaders conf req
+          , responseTimeout = httpTracesResponseTimeout conf
           }
   pure $
     SpanExporter
@@ -246,7 +305,8 @@ otlpExporter conf = do
                       pure $ Failure $ Just err
                 Right ok -> pure ok
             else pure Success
-      , spanExporterShutdown = pure ()
+      , spanExporterShutdown = pure ShutdownSuccess
+      , spanExporterForceFlush = pure FlushSuccess
       }
   where
     retryDelay = 100_000 -- 100ms
@@ -270,7 +330,7 @@ otlpExporter conf = do
               }
       sendReq req 0 -- TODO =<< getTime for maximum cutoff
     sendReq req backoffCount = do
-      eResp <- try $ httpBS req
+      eResp <- try $ httpWithResponseLimit responseLimit req
 
       let exponentialBackoff =
             if backoffCount == maxRetryCount
@@ -280,17 +340,9 @@ otlpExporter conf = do
                 sendReq req (backoffCount + 1)
 
       case eResp of
-        Left err@(HttpExceptionRequest req e)
-          | HTTPClient.host req == "localhost"
-          , HTTPClient.port req == 4317 || HTTPClient.port req == 4318
-          , ConnectionFailure _someExn <- e ->
-              do
-                pure $ Failure Nothing
-          | otherwise ->
-              if isRetryableException e
-                then exponentialBackoff
-                else pure $ Failure $ Just $ SomeException err
-        Left err -> do
+        Left (HttpExceptionRequest _req' e)
+          | isRetryableException e -> exponentialBackoff
+        Left err ->
           pure $ Failure $ Just $ SomeException err
         Right resp ->
           if isRetryableStatusCode (responseStatus resp)
@@ -305,59 +357,91 @@ otlpExporter conf = do
                     sendReq req (backoffCount + 1)
             else
               if statusCode (responseStatus resp) >= 300
-                then do
-                  print resp
-                  pure $ Failure Nothing
+                then pure $ Failure Nothing
                 else pure Success
 
 
-attributesToProto :: Attributes -> Vector KeyValue
-attributesToProto =
-  V.fromList
-    . fmap attributeToKeyValue
-    . H.toList
-    . snd
-    . ((,) <$> getCount <*> getAttributes)
+{- |
+Internal helper.
+Get the HTTP `ResponseTimeout` from the `OTLPExporterConfig`.
+-}
+httpTracesResponseTimeout :: OTLPExporterConfig -> ResponseTimeout
+httpTracesResponseTimeout conf = case otlpTracesTimeout conf <|> otlpTimeout conf of
+  Just timeoutMilli
+    | timeoutMilli == 0 -> responseTimeoutNone
+    | timeoutMilli >= 1 -> responseTimeoutMilli timeoutMilli
+  _otherwise -> responseTimeoutMilli defaultExporterTimeout
   where
-    primAttributeToAnyValue = \case
-      TextAttribute t -> defMessage & stringValue .~ t
-      BoolAttribute b -> defMessage & boolValue .~ b
-      DoubleAttribute d -> defMessage & doubleValue .~ d
-      IntAttribute i -> defMessage & intValue .~ i
-    attributeToKeyValue :: (Text, Attribute) -> KeyValue
-    attributeToKeyValue (k, v) =
-      defMessage
-        & key
-          .~ k
-        & value
-          .~ ( case v of
-                AttributeValue a -> primAttributeToAnyValue a
-                AttributeArray a ->
-                  defMessage
-                    & arrayValue
-                      .~ (defMessage & values .~ fmap primAttributeToAnyValue a)
-             )
+    responseTimeoutMilli :: Int -> ResponseTimeout
+    responseTimeoutMilli = responseTimeoutMicro . (* 1_000)
 
 
+{- |
+Internal helper.
+The type of `L.ByteString` encoders.
+-}
+type Encoder = L.ByteString -> L.ByteString
+
+
+{- |
+Internal helper.
+Get a function that adds the compression header to the HTTP headers and a function that performs the compression.
+-}
+httpCompression :: OTLPExporterConfig -> ([(HeaderName, C.ByteString)], Encoder)
+httpCompression conf =
+  case otlpTracesCompression conf <|> otlpCompression conf of
+    Just GZip -> ([(hContentEncoding, "gzip")], compress)
+    _otherwise -> ([], id)
+
+
+{- |
+Internal helper.
+The mimetype used by HTTP/Protobuf.
+-}
+httpProtobufMimeType :: C.ByteString
+httpProtobufMimeType = "application/x-protobuf"
+
+
+{- |
+Internal helper.
+Get the base HTTP headers for the request.
+-}
+httpBaseHeaders :: OTLPExporterConfig -> Request -> [(HeaderName, C.ByteString)]
+httpBaseHeaders conf req =
+  concat
+    [ [(hContentType, httpProtobufMimeType)]
+    , [(hAccept, httpProtobufMimeType)]
+    , fromMaybe [] (otlpTracesHeaders conf <|> otlpHeaders conf)
+    , requestHeaders req
+    ]
+
+
+--------------------------------------------------------------------------------
+-- Convert from `hs-opentelemetry-api` data model into OTLP Protobuf.
+--------------------------------------------------------------------------------
+
+{- |
+Translate a collection of `OT.ImmutableSpan` spans to an OTLP `ExportTraceServiceRequest`.
+-}
 immutableSpansToProtobuf :: (MonadIO m) => HashMap OT.InstrumentationLibrary (Vector OT.ImmutableSpan) -> m ExportTraceServiceRequest
 immutableSpansToProtobuf completedSpans = do
-  spansByLibrary <- mapM makeInstrumentationLibrarySpans spanGroupList
+  spansByLibrary <- mapM makeScopeSpans spanGroupList
   pure $
     defMessage
-      & vec'resourceSpans
+      & Trace_Fields.vec'resourceSpans
         .~ Vector.singleton
           ( defMessage
-              & resource
+              & Trace_Fields.resource
                 .~ ( defMessage
-                      & vec'attributes
-                        .~ attributesToProto (getMaterializedResourcesAttributes someResourceGroup)
-                      -- TODO
-                      & droppedAttributesCount
-                        .~ 0
+                       & Trace_Fields.vec'attributes
+                         .~ attributesToProto (getMaterializedResourcesAttributes someResourceGroup)
+                       -- TODO
+                       & Trace_Fields.droppedAttributesCount
+                         .~ 0
                    )
               -- TODO, seems like spans need to be emitted via an API
               -- that lets us keep them grouped by instrumentation originator
-              & instrumentationLibrarySpans
+              & Trace_Fields.scopeSpans
                 .~ spansByLibrary
           )
   where
@@ -370,109 +454,169 @@ immutableSpansToProtobuf completedSpans = do
 
     spanGroupList = H.toList completedSpans
 
-    makeInstrumentationLibrarySpans :: (MonadIO m) => (OT.InstrumentationLibrary, Vector OT.ImmutableSpan) -> m InstrumentationLibrarySpans
-    makeInstrumentationLibrarySpans (library, completedSpans_) = do
-      spans_ <- mapM makeSpan completedSpans_
-      pure $
-        defMessage
-          & instrumentationLibrary
-            .~ ( defMessage
-                  & Proto.Opentelemetry.Proto.Trace.V1.Trace_Fields.name
-                    .~ OT.libraryName library
-                  & version
-                    .~ OT.libraryVersion library
-               )
-          & vec'spans
-            .~ spans_
+
+{- |
+Internal helper.
+Translate a collection of `OT.ImmutableSpan` spans to OTLP `ScopeSpans`.
+-}
+makeScopeSpans :: (MonadIO m) => (OT.InstrumentationLibrary, Vector OT.ImmutableSpan) -> m ScopeSpans
+makeScopeSpans (library, completedSpans_) = do
+  spans_ <- mapM makeSpan completedSpans_
+  pure $
+    defMessage
+      & Trace_Fields.scope
+        .~ ( defMessage
+               & Trace_Fields.name
+                 .~ OT.libraryName library
+               & Common_Fields.version
+                 .~ OT.libraryVersion library
+           )
+      & Trace_Fields.vec'spans
+        .~ spans_
 
 
 -- & schemaUrl .~ "" -- TODO
 
+{- |
+Internal helper.
+Translate an `OT.ImmutableSpan` span to an OTLP `Span`.
+-}
 makeSpan :: (MonadIO m) => OT.ImmutableSpan -> m Span
 makeSpan completedSpan = do
+  hot <- liftIO $ readIORef (OT.spanHot completedSpan)
   let startTime = timestampNanoseconds (OT.spanStart completedSpan)
-  parentSpanF <- do
-    case OT.spanParent completedSpan of
-      Nothing -> pure id
-      Just s -> do
-        spanCtxt <- OT.spanId <$> OT.getSpanContext s
-        pure (\otlpSpan -> otlpSpan & parentSpanId .~ spanIdBytes spanCtxt)
+      traceFlags = fromIntegral (OT.traceFlagsValue $ OT.traceFlags $ OT.spanContext completedSpan)
+  parentContext <- traverse OT.getSpanContext (OT.spanParent completedSpan)
 
   pure $
     defMessage
-      & traceId
+      & Trace_Fields.traceId
         .~ traceIdBytes (OT.traceId $ OT.spanContext completedSpan)
-      & spanId
+      & Trace_Fields.spanId
         .~ spanIdBytes (OT.spanId $ OT.spanContext completedSpan)
-      & traceState
-        .~ "" -- TODO (_ $ OT.traceState $ OT.spanContext completedSpan)
-      & Proto.Opentelemetry.Proto.Trace.V1.Trace_Fields.name
-        .~ OT.spanName completedSpan
-      & kind
+      & Trace_Fields.traceState
+        .~ T.decodeUtf8 (encodeTraceStateFull $ OT.traceState $ OT.spanContext completedSpan)
+      & Trace_Fields.parentSpanId
+        .~ maybe mempty (spanIdBytes . OT.spanId) parentContext
+      & Trace_Fields.flags
+        .~ (traceFlags .|. maybe 0 contextRemoteFlags parentContext)
+      & Trace_Fields.name
+        .~ OT.hotName hot
+      & Trace_Fields.kind
         .~ ( case OT.spanKind completedSpan of
-              OT.Server -> Span'SPAN_KIND_SERVER
-              OT.Client -> Span'SPAN_KIND_CLIENT
-              OT.Producer -> Span'SPAN_KIND_PRODUCER
-              OT.Consumer -> Span'SPAN_KIND_CONSUMER
-              OT.Internal -> Span'SPAN_KIND_INTERNAL
+               OT.Server -> Span'SPAN_KIND_SERVER
+               OT.Client -> Span'SPAN_KIND_CLIENT
+               OT.Producer -> Span'SPAN_KIND_PRODUCER
+               OT.Consumer -> Span'SPAN_KIND_CONSUMER
+               OT.Internal -> Span'SPAN_KIND_INTERNAL
            )
-      & startTimeUnixNano
+      & Trace_Fields.startTimeUnixNano
         .~ startTime
-      & endTimeUnixNano
-        .~ maybe startTime timestampNanoseconds (OT.spanEnd completedSpan)
-      & vec'attributes
-        .~ attributesToProto (OT.spanAttributes completedSpan)
-      & droppedAttributesCount
-        .~ fromIntegral (getCount $ OT.spanAttributes completedSpan)
-      & vec'events
-        .~ fmap makeEvent (appendOnlyBoundedCollectionValues $ OT.spanEvents completedSpan)
-      & droppedEventsCount
-        .~ fromIntegral (appendOnlyBoundedCollectionDroppedElementCount (OT.spanEvents completedSpan))
-      & vec'links
-        .~ fmap makeLink (frozenBoundedCollectionValues $ OT.spanLinks completedSpan)
-      & droppedLinksCount
-        .~ fromIntegral (frozenBoundedCollectionDroppedElementCount (OT.spanLinks completedSpan))
-      & status
-        .~ ( case OT.spanStatus completedSpan of
-              OT.Unset ->
-                defMessage
-                  & code
-                    .~ Status'STATUS_CODE_UNSET
-              OT.Ok ->
-                defMessage
-                  & code
-                    .~ Status'STATUS_CODE_OK
-              (OT.Error e) ->
-                defMessage
-                  & code
-                    .~ Status'STATUS_CODE_ERROR
-                  & message
-                    .~ e
+      & Trace_Fields.endTimeUnixNano
+        .~ maybe startTime timestampNanoseconds (optionalTimestampToMaybe (OT.hotEnd hot))
+      & Trace_Fields.vec'attributes
+        .~ attributesToProto (OT.hotAttributes hot)
+      & Trace_Fields.droppedAttributesCount
+        .~ fromIntegral (getDropped $ OT.hotAttributes hot)
+      & Trace_Fields.vec'events
+        .~ fmap makeEvent (appendOnlyBoundedCollectionValues $ OT.hotEvents hot)
+      & Trace_Fields.droppedEventsCount
+        .~ fromIntegral (appendOnlyBoundedCollectionDroppedElementCount (OT.hotEvents hot))
+      & Trace_Fields.vec'links
+        .~ fmap makeLink (appendOnlyBoundedCollectionValues $ OT.hotLinks hot)
+      & Trace_Fields.droppedLinksCount
+        .~ fromIntegral (appendOnlyBoundedCollectionDroppedElementCount (OT.hotLinks hot))
+      & Trace_Fields.status
+        .~ ( case OT.hotStatus hot of
+               OT.Unset ->
+                 defMessage
+                   & Trace_Fields.code
+                     .~ Status'STATUS_CODE_UNSET
+               OT.Ok ->
+                 defMessage
+                   & Trace_Fields.code
+                     .~ Status'STATUS_CODE_OK
+               (OT.Error e) ->
+                 defMessage
+                   & Trace_Fields.code
+                     .~ Status'STATUS_CODE_ERROR
+                   & Trace_Fields.message
+                     .~ e
            )
-      & parentSpanF
 
 
+{- |
+Internal helper.
+Translate an `OT.Event` to an OTLP `Span'Event`.
+-}
 makeEvent :: OT.Event -> Span'Event
 makeEvent e =
   defMessage
-    & timeUnixNano
+    & Trace_Fields.timeUnixNano
       .~ timestampNanoseconds (OT.eventTimestamp e)
-    & Proto.Opentelemetry.Proto.Trace.V1.Trace_Fields.name
+    & Trace_Fields.name
       .~ OT.eventName e
-    & vec'attributes
+    & Trace_Fields.vec'attributes
       .~ attributesToProto (OT.eventAttributes e)
-    & droppedAttributesCount
-      .~ fromIntegral (getCount $ OT.eventAttributes e)
+    & Trace_Fields.droppedAttributesCount
+      .~ fromIntegral (getDropped $ OT.eventAttributes e)
 
 
+{- |
+Internal helper.
+Translate an `OT.Link` to an OTLP `Span'Link`.
+-}
 makeLink :: OT.Link -> Span'Link
 makeLink l =
   defMessage
-    & traceId
-      .~ traceIdBytes (OT.traceId $ OT.frozenLinkContext l)
-    & spanId
-      .~ spanIdBytes (OT.spanId $ OT.frozenLinkContext l)
-    & vec'attributes
+    & Trace_Fields.traceId
+      .~ traceIdBytes (OT.traceId ctx)
+    & Trace_Fields.spanId
+      .~ spanIdBytes (OT.spanId ctx)
+    & Trace_Fields.traceState
+      .~ T.decodeUtf8 (encodeTraceStateFull $ OT.traceState ctx)
+    & Trace_Fields.flags
+      .~ (fromIntegral (OT.traceFlagsValue $ OT.traceFlags ctx) .|. contextRemoteFlags ctx)
+    & Trace_Fields.vec'attributes
       .~ attributesToProto (OT.frozenLinkAttributes l)
-    & droppedAttributesCount
-      .~ fromIntegral (getCount $ OT.frozenLinkAttributes l)
+    & Trace_Fields.droppedAttributesCount
+      .~ fromIntegral (getDropped $ OT.frozenLinkAttributes l)
+  where
+    ctx = OT.frozenLinkContext l
+
+
+-- | OTLP remoteness bits for a known span context.
+contextRemoteFlags :: OT.SpanContext -> Data.Word.Word32
+contextRemoteFlags ctx =
+  let hasIsRemote = fromIntegral (fromEnum SPAN_FLAGS_CONTEXT_HAS_IS_REMOTE_MASK)
+      isRemote = fromIntegral (fromEnum SPAN_FLAGS_CONTEXT_IS_REMOTE_MASK)
+  in hasIsRemote .|. if OT.isRemote ctx then isRemote else 0
+
+
+-- | Translate a collection of `Attributes` to a vector of OTLP `KeyValue` pairs.
+attributesToProto :: Attributes -> Vector KeyValue
+attributesToProto =
+  V.fromList
+    . fmap attributeToKeyValue
+    . H.toList
+    . snd
+    . ((,) <$> getCount <*> getAttributeMap)
+  where
+    primAttributeToAnyValue = \case
+      TextAttribute t -> defMessage & Common_Fields.stringValue .~ t
+      BoolAttribute b -> defMessage & Common_Fields.boolValue .~ b
+      DoubleAttribute d -> defMessage & Common_Fields.doubleValue .~ d
+      IntAttribute i -> defMessage & Common_Fields.intValue .~ i
+    attributeToKeyValue :: (Text, Attribute) -> KeyValue
+    attributeToKeyValue (k, v) =
+      defMessage
+        & Common_Fields.key
+          .~ k
+        & Common_Fields.value
+          .~ ( case v of
+                 AttributeValue a -> primAttributeToAnyValue a
+                 AttributeArray a ->
+                   defMessage
+                     & Common_Fields.arrayValue
+                       .~ (defMessage & Common_Fields.values .~ fmap primAttributeToAnyValue a)
+             )

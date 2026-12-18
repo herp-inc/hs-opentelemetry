@@ -5,7 +5,6 @@
 module OpenTelemetry.Vendor.DatadogSpec where
 
 import qualified Data.ByteString as B
-import qualified Data.ByteString.Short as SB
 import OpenTelemetry.Internal.Trace.Id
 import OpenTelemetry.Vendor.Datadog
 import Test.Hspec
@@ -27,7 +26,7 @@ spec = do
               + fromIntegral x6 * (2 ^ 8) ^ 2
               + fromIntegral x7 * (2 ^ 8) ^ 1
               + fromIntegral x8
-          spanId = SpanId $ SB.toShort $ B.pack [x1, x2, x3, x4, x5, x6, x7, x8]
+          spanId = either error id $ bytesToSpanId $ B.pack [x1, x2, x3, x4, x5, x6, x7, x8]
         convertOpenTelemetrySpanIdToDatadogSpanId spanId `shouldBe` v
 
   context "convertOpenTelemetryTraceIdToDatadogTraceId" $ do
@@ -43,5 +42,5 @@ spec = do
               + fromIntegral x6 * (2 ^ 8) ^ 2
               + fromIntegral x7 * (2 ^ 8) ^ 1
               + fromIntegral x8
-          traceId = TraceId $ SB.toShort $ B.pack $ replicate 8 0 ++ [x1, x2, x3, x4, x5, x6, x7, x8]
+          traceId = either error id $ bytesToTraceId $ B.pack $ replicate 8 0 ++ [x1, x2, x3, x4, x5, x6, x7, x8]
         convertOpenTelemetryTraceIdToDatadogTraceId traceId `shouldBe` v

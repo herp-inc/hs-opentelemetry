@@ -1,7 +1,7 @@
 _common/lib: !include "../../package-common.yaml"
 
 name:                hs-opentelemetry-instrumentation-cloudflare
-version:             0.2.0.0
+version:             1.0.0.0
 
 <<: *preface
 
@@ -10,15 +10,13 @@ extra-source-files:
 - ChangeLog.md
 
 # Metadata used when publishing your package
-# synopsis:            Short description of your package
-# category:            Web
+synopsis: OpenTelemetry instrumentation for Cloudflare services
+category: OpenTelemetry, Telemetry, Web, Cloudflare
 
 # To avoid duplicated efforts in documentation and dealing with the
 # complications of embedding Haddock markup inside cabal files, it is
 # common to point users to the README.md file.
 description:         Please see the README on GitHub at <https://github.com/iand675/hs-opentelemetry/tree/main/instrumentation/cloudflare#readme>
-
-ghc-options: -Wunused-packages
 
 dependencies:
 - base >= 4.7 && < 5
@@ -26,12 +24,13 @@ dependencies:
 library:
   source-dirs: src
   dependencies:
-  - wai
-  - hs-opentelemetry-api == 0.1.*
-  - hs-opentelemetry-instrumentation-wai
   - case-insensitive
+  - hs-opentelemetry-api ^>= 1.0
+  - hs-opentelemetry-semantic-conventions >= 1.40 && < 2
+  - hs-opentelemetry-instrumentation-wai ^>= 1.0
   - text
   - unordered-containers
+  - wai
 
 tests:
   cloudflare-test:
@@ -41,3 +40,15 @@ tests:
     - -threaded
     - -rtsopts
     - -with-rtsopts=-N
+    dependencies:
+    - hs-opentelemetry-instrumentation-cloudflare ^>= 1.0
+    - hs-opentelemetry-instrumentation-wai ^>= 1.0
+    - hs-opentelemetry-api ^>= 1.0
+    - hs-opentelemetry-sdk ^>= 1.0
+    - hs-opentelemetry-exporter-in-memory ^>= 1.0
+    - hspec
+    - text
+    - wai
+    - http-types
+    - vault
+    - network

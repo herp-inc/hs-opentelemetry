@@ -35,6 +35,8 @@ executable herp-logger-example
   hs-source-dirs: .
   build-depends: base,
                  herp-logger,
+                 hs-opentelemetry-api,
                  hs-opentelemetry-sdk,
                  hs-opentelemetry-instrumentation-herp-logger-datadog,
-                 hs-opentelemetry-vendor-datadog
+                 hs-opentelemetry-vendor-datadog,
+                 text

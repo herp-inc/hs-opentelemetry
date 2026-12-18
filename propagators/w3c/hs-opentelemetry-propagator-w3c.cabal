@@ -1,11 +1,11 @@
 cabal-version: 1.12
 
--- This file has been generated from package.yaml by hpack version 0.35.2.
+-- This file has been generated from package.yaml by hpack version 0.38.3.
 --
 -- see: https://github.com/sol/hpack
 
 name:           hs-opentelemetry-propagator-w3c
-version:        0.0.1.3
+version:        1.0.0.0
 synopsis:       Trace propagation via HTTP headers following the w3c tracestate spec.
 description:    Please see the README on GitHub at <https://github.com/iand675/hs-opentelemetry/tree/main/propagators/w3c#readme>
 category:       OpenTelemetry, Tracing, Web
@@ -13,7 +13,7 @@ homepage:       https://github.com/iand675/hs-opentelemetry#readme
 bug-reports:    https://github.com/iand675/hs-opentelemetry/issues
 author:         Ian Duncan, Jade Lovelace
 maintainer:     ian@iankduncan.com
-copyright:      2022 Ian Duncan
+copyright:      2024 Ian Duncan, Mercury Technologies
 license:        BSD3
 license-file:   LICENSE
 build-type:     Simple
@@ -33,23 +33,35 @@ library
       Paths_hs_opentelemetry_propagator_w3c
   hs-source-dirs:
       src
-  ghc-options: -Wunused-packages -Wall
+  ghc-options: -Wall
   build-depends:
       attoparsec
     , base >=4.7 && <5
     , bytestring
-    , hs-opentelemetry-api >=0.0.3 && <0.2
-    , http-types
+    , hs-opentelemetry-api ==1.0.*
+    , text
   default-language: Haskell2010
 
 test-suite hs-opentelemetry-propagator-w3c-test
   type: exitcode-stdio-1.0
   main-is: Spec.hs
   other-modules:
-      Paths_hs_opentelemetry_propagator_w3c
+      OpenTelemetry.Propagator.W3CBaggageSpec
+      OpenTelemetry.Propagator.W3CIntegrationSpec
+      OpenTelemetry.Propagator.W3CMultiHeaderSpec
+      OpenTelemetry.Propagator.W3CTraceContextSpec
   hs-source-dirs:
       test
-  ghc-options: -Wunused-packages -threaded -rtsopts -with-rtsopts=-N
+  ghc-options: -threaded -rtsopts -with-rtsopts=-N
   build-depends:
-      base >=4.7 && <5
+      QuickCheck
+    , attoparsec
+    , base >=4.7 && <5
+    , bytestring
+    , hs-opentelemetry-api ==1.0.*
+    , hs-opentelemetry-propagator-w3c ==1.0.*
+    , hspec
+    , hspec-discover
+    , text
+    , unordered-containers
   default-language: Haskell2010

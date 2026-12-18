@@ -1,19 +1,29 @@
 cabal-version: 2.4
 
 name: hs-opentelemetry-semantic-conventions
-version: 1.24.0.0
+version: 1.45.0.0
 author: Kazuki Okamoto (岡本和樹)
 maintainer: kazuki.okamoto@herp.co.jp
+license: BSD-3-Clause
+license-file: LICENSE
+copyright: 2024 Ian Duncan, Mercury Technologies
+homepage: https://github.com/iand675/hs-opentelemetry#readme
+bug-reports: https://github.com/iand675/hs-opentelemetry/issues
+category: OpenTelemetry, Telemetry, Monitoring, Observability
 synopsis: OpenTelemetry Semantic Conventions for Haskell
 description:
   OpenTelemetry Semantic Conventions for Haskell is a library that is automatically generated
-  based on [semantic-conventions](https://github.com/open-telemetry/semantic-conventions/) v1.24.
+  based on [semantic-conventions](https://github.com/open-telemetry/semantic-conventions/) v1.45.0.
 
-  This module's version A.B.X.Y means that A.B is the version of the original semantic-conventions,
-  and X.Y is the version of this module.
+extra-doc-files: CHANGELOG.md
+                README.md
+extra-source-files: dev/templates/haskell/weaver.yaml
+                    dev/templates/haskell/model.json.j2
+                    Makefile
 
-extra-source-files: model/model/**/*.yaml,
-                    model/model/**/*.yml
+source-repository head
+  type: git
+  location: https://github.com/iand675/hs-opentelemetry
 
 common common
   build-depends: base >= 4 && < 5
@@ -22,24 +32,8 @@ common common
     ghc-options: -Wcompat
   default-language: Haskell2010
 
-custom-setup
-  setup-depends: aeson >= 2.0,
-                 base,
-                 Cabal,
-                 Glob,
-                 directory,
-                 filepath,
-                 yaml,
-                 text,
-                 vector
-
-library
+common artifact
   import: common
-  hs-source-dirs: gen
-  exposed-modules: OpenTelemetry.SemanticConventions
-  autogen-modules: OpenTelemetry.SemanticConventions
-  build-depends: hs-opentelemetry-api,
-                 text,
   ghc-options: -Wno-name-shadowing
   if impl(ghc >= 6.4)
     ghc-options: -Wincomplete-record-updates
@@ -68,3 +62,35 @@ library
     ghc-options: -Wmissing-kind-signatures
                  -Woperator-whitespace
                  -Wredundant-bang-patterns
+
+library
+  import: artifact
+  hs-source-dirs: src
+  exposed-modules: OpenTelemetry.SemanticConventions
+  build-depends: hs-opentelemetry-api-types ^>= 1.0,
+                 text,
+
+executable generate
+  import: artifact
+  hs-source-dirs: dev
+  main-is: generate.hs
+  build-depends: aeson,
+                 base,
+                 directory,
+                 filepath,
+                 yaml,
+                 text,
+                 -- unordered-containers is necessary only when aeson < 2 is used
+                 unordered-containers,
+                 vector
+
+test-suite semantic-conventions-test
+  import: artifact
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: Spec.hs
+  ghc-options: -threaded -rtsopts
+  build-depends: hs-opentelemetry-semantic-conventions,
+                 hs-opentelemetry-api-types ^>= 1.0,
+                 hspec,
+                 text,

@@ -12,10 +12,10 @@
 
 {- |
 Module      :  OpenTelemetry.Attributes.Map
-Copyright   :  (c) Kazuki Okamoto (岡本和樹), 2023
+Copyright   :  (c) Ian Duncan, 2021
 License     :  BSD-3
-Description :  Key-value pair metadata used in 'OpenTelemetry.Trace.Span's, 'OpenTelemetry.Trace.Link's, and 'OpenTelemetry.Trace.Event's
-Maintainer  :  Kazuki Okamoto (岡本和樹)
+Description :  Key-value pair metadata without limits
+Maintainer  :  Ian Duncan
 Stability   :  experimental
 Portability :  non-portable (GHC extensions)
 -}
@@ -28,7 +28,7 @@ module OpenTelemetry.Attributes.Map (
   module H,
 ) where
 
-import Data.HashMap.Strict as H
+import Data.HashMap.Lazy as H
 import Data.Text (Text)
 import OpenTelemetry.Attributes.Attribute (
   Attribute,
@@ -36,7 +36,7 @@ import OpenTelemetry.Attributes.Attribute (
   ToAttribute (toAttribute),
  )
 import OpenTelemetry.Attributes.Key (
-  Key (Key),
+  AttributeKey (AttributeKey),
  )
 import Prelude hiding (lookup, map)
 
@@ -44,17 +44,17 @@ import Prelude hiding (lookup, map)
 type AttributeMap = H.HashMap Text Attribute
 
 
-insertByKey :: ToAttribute a => Key a -> a -> AttributeMap -> AttributeMap
-insertByKey (Key !k) !v = H.insert k $ toAttribute v
+insertByKey :: ToAttribute a => AttributeKey a -> a -> AttributeMap -> AttributeMap
+insertByKey (AttributeKey !k) v = H.insert k (toAttribute v)
 
 
-insertAttributeByKey :: Key a -> Attribute -> AttributeMap -> AttributeMap
-insertAttributeByKey (Key !k) !v = H.insert k v
+insertAttributeByKey :: AttributeKey a -> Attribute -> AttributeMap -> AttributeMap
+insertAttributeByKey (AttributeKey !k) v = H.insert k v
 
 
-lookupByKey :: FromAttribute a => Key a -> AttributeMap -> Maybe a
-lookupByKey (Key k) attributes = H.lookup k attributes >>= fromAttribute
+lookupByKey :: FromAttribute a => AttributeKey a -> AttributeMap -> Maybe a
+lookupByKey (AttributeKey k) attributes = H.lookup k attributes >>= fromAttribute
 
 
-lookupAttributeByKey :: Key a -> AttributeMap -> Maybe Attribute
-lookupAttributeByKey (Key k) = H.lookup k
+lookupAttributeByKey :: AttributeKey a -> AttributeMap -> Maybe Attribute
+lookupAttributeByKey (AttributeKey k) = H.lookup k

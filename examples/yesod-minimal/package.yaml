@@ -1,37 +1,35 @@
 name: yesod-minimal
 
+dependencies:
+  - base >= 4.7 && < 5
+
 executables:
   yesod-minimal:
     main: Minimal
     source-dirs: src
+    ghc-options: -Wall -threaded -rtsopts -with-rtsopts=-N
     dependencies:
-    # minimal example dependencies
-    - base
-    - bytestring
-    - conduit
-    - http-client
-    - http-types
-    - text
-    - unliftio
-    - vault
-    - wai
-    - warp
-    - yesod-core
-    # database
-    - monad-logger
-    - persistent >= 2.13.3
-    - persistent-postgresql >= 2.13.4
-    - persistent-qq
-    - resource-pool
-    - yesod-persistent
-    # convenience
-    - microlens
-    # opentelemetry dependencies
-    - hs-opentelemetry-exporter-otlp
-    - hs-opentelemetry-instrumentation-http-client
-    - hs-opentelemetry-instrumentation-persistent
-    - hs-opentelemetry-instrumentation-postgresql-simple
-    - hs-opentelemetry-instrumentation-wai
-    - hs-opentelemetry-instrumentation-yesod
-    - hs-opentelemetry-propagator-w3c
-    - hs-opentelemetry-sdk
+      # minimal example dependencies
+      - bytestring
+      - conduit
+      - yesod-core
+      - warp
+      - text
+      - unliftio
+      # database
+      - yesod-persistent
+      - monad-logger
+      - persistent >= 2.13.3
+      - persistent-postgresql >= 2.13.4
+      - persistent-qq
+      - resource-pool
+      # opentelemetry dependencies
+      - hs-opentelemetry-sdk ^>= 1.0
+      - hs-opentelemetry-instrumentation-wai ^>= 1.0
+      - hs-opentelemetry-instrumentation-yesod ^>= 1.0
+      - hs-opentelemetry-instrumentation-http-client ^>= 1.0
+      - hs-opentelemetry-instrumentation-persistent ^>= 1.0
+      - hs-opentelemetry-instrumentation-postgresql-simple ^>= 1.0
+      - hs-opentelemetry-instrumentation-ghc-metrics ^>= 1.0
+      - hs-opentelemetry-instrumentation-monad-logger ^>= 1.0
+      - hs-opentelemetry-api ^>= 1.0

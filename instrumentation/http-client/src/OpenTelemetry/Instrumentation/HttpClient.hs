@@ -1,146 +1,242 @@
-{-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
 
+{- |
+Module      : OpenTelemetry.Instrumentation.HttpClient
+Copyright   : (c) Ian Duncan, 2021-2026
+License     : BSD-3
+Description : Automatic tracing for http-client requests
+Stability   : experimental
+
+= Overview
+
+Instruments outbound HTTP requests made with the @http-client@ library.
+Creates a @Client@ span for each request and injects trace context into
+request headers so downstream services can continue the trace.
+
+= Quick example
+
+The usual approach is to build a 'Manager' with traced settings once; spans
+use the tracer from 'OpenTelemetry.Instrumentation.HttpClient.Raw.httpTracerProvider'
+(typically the global tracer provider):
+
+@
+import Network.HTTP.Client.TLS (tlsManagerSettings)
+import OpenTelemetry.Instrumentation.HttpClient
+  ( httpLbs
+  , httpClientInstrumentationConfig
+  , newTracedManager
+  )
+
+main :: IO ()
+main = do
+  manager <- newTracedManager httpClientInstrumentationConfig tlsManagerSettings
+  response <- httpLbs request manager
+  ...
+@
+
+For custom manager settings, apply 'OpenTelemetry.Instrumentation.HttpClient.Raw.instrumentManagerSettings'
+before @newManager@. You can also use 'tracedHttpRequest' or the prime-suffixed
+variants (e.g. 'httpLbs'') for per-call configuration; see the export list below.
+
+= What gets traced
+
+Each outbound request creates a @Client@ span with:
+
+* Span name: @METHOD host@ (e.g. @GET api.example.com@)
+* @http.request.method@, @url.full@, @server.address@, @server.port@
+* @http.response.status_code@, @http.response.body.size@
+* Trace context injected into request headers via the global propagator
+
+[HTTP semantic conventions migration:](https://opentelemetry.io/blog/2023/http-conventions-declared-stable/#migration-plan)
+opt in via @OTEL_SEMCONV_STABILITY_OPT_IN@ (@http@, @http/dup@, or default legacy).
+-}
 module OpenTelemetry.Instrumentation.HttpClient (
-  appendModifierToSettings,
+  -- * Manager-level instrumentation (recommended)
+  instrumentManagerSettings,
+  newTracedManager,
+  httpClientPropagateHeaders,
+
+  -- * Per-request combinator
+  tracedHttpRequest,
+
+  -- * Drop-in replacements (zero-config)
+  withResponse,
+  httpLbs,
+  httpNoBody,
+  responseOpen,
+
+  -- * Drop-in replacements (with config)
+  withResponse',
+  httpLbs',
+  httpNoBody',
+  responseOpen',
+
+  -- * Configuration
+  httpClientInstrumentationConfig,
+  HttpClientInstrumentationConfig (..),
+
+  -- * Re-exports
+  module X,
 ) where
 
-import Control.Exception (assert)
-import Control.Monad ((>=>))
-import Control.Monad.IO.Class (MonadIO (liftIO))
-import Data.Bifunctor (bimap)
-import qualified Data.CaseInsensitive as CI
-import Data.Foldable (fold)
-import Data.Function ((&))
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import Data.Int (Int64)
-import Data.Monoid (Endo (Endo, appEndo))
-import qualified Data.TLS.GHC as TLS
-import Data.Text (Text)
-import qualified Data.Text as Text
-import qualified Data.Text.Encoding as Text
-import Data.Version (showVersion)
-import GHC.Stack (HasCallStack, withFrozenCallStack)
-import qualified Network.HTTP.Client as Orig
-import qualified Network.HTTP.Types.Status as HT
-import qualified OpenTelemetry.Attributes.Map as Otel
-import qualified OpenTelemetry.Context.ThreadLocal as Otel
-import qualified OpenTelemetry.Propagator as Otel
-import qualified OpenTelemetry.SemanticConventions as Otel
-import qualified OpenTelemetry.Trace.Core as Otel
-import Paths_hs_opentelemetry_instrumentation_http_client (version)
+import Control.Monad.IO.Class (MonadIO (..))
+import qualified Data.ByteString.Lazy as L
+import GHC.Stack
+import Network.HTTP.Client as X hiding (httpLbs, httpNoBody, responseOpen, withResponse)
+import qualified Network.HTTP.Client as Client
+import OpenTelemetry.Context.ThreadLocal
+import OpenTelemetry.Instrumentation.HttpClient.Raw (
+  HttpClientInstrumentationConfig (..),
+  httpClientInstrumentationConfig,
+  httpClientPropagateHeaders,
+  httpTracerProvider,
+  instrumentManagerSettings,
+  instrumentRequest,
+  instrumentResponse,
+  newTracedManager,
+  tracedHttpRequest,
+ )
+import OpenTelemetry.Trace.Core (
+  SpanArguments (kind),
+  SpanKind (Client),
+  addAttributesToSpanArguments,
+  callerAttributes,
+  defaultSpanArguments,
+  inSpan'',
+ )
+import UnliftIO (MonadUnliftIO, askRunInIO)
 
 
-appendModifierToSettings :: (MonadIO m, HasCallStack) => Otel.TracerProvider -> Orig.ManagerSettings -> m Orig.ManagerSettings
-appendModifierToSettings tracerProvider settings = withFrozenCallStack $ liftIO $ do
-  let
-    tracer =
-      Otel.makeTracer
-        tracerProvider
-        (Otel.InstrumentationLibrary "hs-opentelemetry-instrumentation-http-client" $ Text.pack $ showVersion version)
-        Otel.tracerOptions
-    managerModifyRequest = Orig.managerModifyRequest settings
-    managerModifyResponse = Orig.managerModifyResponse settings
-  tls <- makeThreadLocalStorage
-  pure
-    settings
-      { Orig.managerModifyRequest = requestModifier tracer tls >=> managerModifyRequest
-      , Orig.managerModifyResponse = managerModifyResponse >=> responseModifier tls
-      }
+spanArgs :: SpanArguments
+spanArgs = defaultSpanArguments {kind = Client}
 
 
-type ThreadLocalStorage = TLS.TLS (IORef (Maybe Otel.Span))
+{- | 'withResponse' with default instrumentation config.
+
+@since 0.2.0.0
+-}
+withResponse
+  :: (MonadUnliftIO m, HasCallStack)
+  => Client.Request
+  -> Client.Manager
+  -> (Client.Response Client.BodyReader -> m a)
+  -> m a
+withResponse = withResponse' mempty
 
 
-requestModifier :: HasCallStack => Otel.Tracer -> ThreadLocalStorage -> Orig.Request -> IO Orig.Request
-requestModifier tracer tls request = do
-  spanRef <- TLS.getTLS tls
-  maybeSpan <- readIORef spanRef
-  case maybeSpan of
-    Nothing -> do
-      context <- Otel.getContext
-      let attributes = makeRequestAttributes request
-      span_ <- Otel.createSpan tracer context "request" Otel.defaultSpanArguments {Otel.kind = Otel.Client, Otel.attributes}
-      writeIORef spanRef $ Just span_
-      let propagator = Otel.getTracerProviderPropagators $ Otel.getTracerTracerProvider tracer
-      headers <- Otel.injector propagator context $ Orig.requestHeaders request
-      pure request {Orig.requestHeaders = headers}
-    Just _ -> pure request
+{- | 'httpLbs' with default instrumentation config.
+
+@since 0.2.0.0
+-}
+httpLbs
+  :: (MonadUnliftIO m, HasCallStack)
+  => Client.Request
+  -> Client.Manager
+  -> m (Client.Response L.ByteString)
+httpLbs = httpLbs' mempty
 
 
-responseModifier :: HasCallStack => ThreadLocalStorage -> Orig.Response Orig.BodyReader -> IO (Orig.Response Orig.BodyReader)
-responseModifier tls response = do
-  spanRef <- TLS.getTLS tls
-  maybeSpan <- readIORef spanRef
-  case maybeSpan of
-    Just span_ -> do
-      Otel.addAttributes span_ $ makeResponseAttributes response
-      Otel.endSpan span_ Nothing
-      writeIORef spanRef Nothing
-    Nothing -> assert False $ pure () -- something went wrong
-  pure response
+{- | 'httpNoBody' with default instrumentation config.
+
+@since 0.2.0.0
+-}
+httpNoBody
+  :: (MonadUnliftIO m, HasCallStack)
+  => Client.Request
+  -> Client.Manager
+  -> m (Client.Response ())
+httpNoBody = httpNoBody' mempty
 
 
-makeThreadLocalStorage :: IO ThreadLocalStorage
-makeThreadLocalStorage = TLS.mkTLS $ newIORef Nothing
+{- | 'responseOpen' with default instrumentation config.
+
+@since 0.2.0.0
+-}
+responseOpen
+  :: (MonadUnliftIO m, HasCallStack)
+  => Client.Request
+  -> Client.Manager
+  -> m (Client.Response Client.BodyReader)
+responseOpen = responseOpen' mempty
 
 
-makeRequestAttributes :: Orig.Request -> Otel.AttributeMap
-makeRequestAttributes request =
-  let
-    requestHeaders =
-      bimap
-        (Text.decodeLatin1 . CI.foldedCase)
-        ((Text.dropAround (== ' ') <$>) . Text.split (== ',') . Text.decodeLatin1)
-        <$> Orig.requestHeaders request
-    methodOriginal = Text.decodeLatin1 $ Orig.method request
-    method :: Text
-    method =
-      case CI.foldCase methodOriginal of
-        "get" -> "GET"
-        "head" -> "HEAD"
-        "post" -> "POST"
-        "put" -> "PUT"
-        "delete" -> "DELETE"
-        "connect" -> "CONNECT"
-        "options" -> "OPTIONS"
-        "trace" -> "TRACE"
-        "patch" -> "PATCH"
-        _ -> "_OTHER"
-    resendCount :: Int64
-    resendCount = fromIntegral $ Orig.redirectCount request
-    address = Text.decodeLatin1 $ Orig.host request
-    port :: Int64
-    port = fromIntegral $ Orig.port request
-    url = Text.pack $ show $ Orig.getUri request
-   in
-    mempty
-      -- HTTP attributes
-      -- attributes to dismiss: error.type, http.request.body.size, http.response.body.size, network.protocol.version
-      & appEndo (fold $ Endo . (\(k, v) -> Otel.insertByKey (Otel.http_request_header k) v) <$> requestHeaders)
-      & Otel.insertByKey Otel.http_request_method method
-      & Otel.insertByKey Otel.http_request_methodOriginal methodOriginal
-      & Otel.insertByKey Otel.http_request_resendCount resendCount
-      & Otel.insertByKey Otel.network_peer_address address
-      & Otel.insertByKey Otel.network_peer_port port
-      & Otel.insertByKey Otel.network_protocol_name "http"
-      & Otel.insertByKey Otel.network_transport "tcp"
-      & Otel.insertByKey Otel.server_address address
-      & Otel.insertByKey Otel.server_port port
-      & Otel.insertByKey Otel.url_full url
+{- | Instrumented 'Client.withResponse' with explicit config.
+
+@since 0.2.0.0
+-}
+withResponse'
+  :: (MonadUnliftIO m, HasCallStack)
+  => HttpClientInstrumentationConfig
+  -> Client.Request
+  -> Client.Manager
+  -> (Client.Response Client.BodyReader -> m a)
+  -> m a
+withResponse' httpConf req man f = do
+  tracer <- httpTracerProvider
+  inSpan'' tracer "withResponse" (addAttributesToSpanArguments callerAttributes spanArgs) $ \_wrSpan -> do
+    ctxt <- getContext
+    req' <- instrumentRequest httpConf ctxt req
+    runInIO <- askRunInIO
+    liftIO $ Client.withResponse req' man $ \resp -> do
+      _ <- instrumentResponse httpConf ctxt resp
+      runInIO $ f resp
 
 
-makeResponseAttributes :: Orig.Response a -> Otel.AttributeMap
-makeResponseAttributes response =
-  let
-    responseHeaders =
-      bimap
-        (Text.decodeLatin1 . CI.foldedCase)
-        ((Text.dropAround (== ' ') <$>) . Text.split (== ',') . Text.decodeLatin1)
-        <$> Orig.responseHeaders response
-    statusCode :: Int64
-    statusCode = fromIntegral $ HT.statusCode $ Orig.responseStatus response
-   in
-    mempty
-      & appEndo (fold $ Endo . (\(k, v) -> Otel.insertByKey (Otel.http_response_header k) v) <$> responseHeaders)
-      & Otel.insertByKey Otel.http_response_statusCode statusCode
+{- | Instrumented 'Client.httpLbs' with explicit config.
+
+@since 0.2.0.0
+-}
+httpLbs'
+  :: (MonadUnliftIO m, HasCallStack)
+  => HttpClientInstrumentationConfig
+  -> Client.Request
+  -> Client.Manager
+  -> m (Client.Response L.ByteString)
+httpLbs' httpConf req man = do
+  tracer <- httpTracerProvider
+  inSpan'' tracer "httpLbs" (addAttributesToSpanArguments callerAttributes spanArgs) $ \_ -> do
+    ctxt <- getContext
+    req' <- instrumentRequest httpConf ctxt req
+    resp <- liftIO $ Client.httpLbs req' man
+    _ <- instrumentResponse httpConf ctxt resp
+    pure resp
+
+
+{- | Instrumented 'Client.httpNoBody' with explicit config.
+
+@since 0.2.0.0
+-}
+httpNoBody'
+  :: (MonadUnliftIO m, HasCallStack)
+  => HttpClientInstrumentationConfig
+  -> Client.Request
+  -> Client.Manager
+  -> m (Client.Response ())
+httpNoBody' httpConf req man = do
+  tracer <- httpTracerProvider
+  inSpan'' tracer "httpNoBody" (addAttributesToSpanArguments callerAttributes spanArgs) $ \_ -> do
+    ctxt <- getContext
+    req' <- instrumentRequest httpConf ctxt req
+    resp <- liftIO $ Client.httpNoBody req' man
+    _ <- instrumentResponse httpConf ctxt resp
+    pure resp
+
+
+{- | Instrumented 'Client.responseOpen' with explicit config.
+
+@since 0.2.0.0
+-}
+responseOpen'
+  :: (MonadUnliftIO m, HasCallStack)
+  => HttpClientInstrumentationConfig
+  -> Client.Request
+  -> Client.Manager
+  -> m (Client.Response Client.BodyReader)
+responseOpen' httpConf req man = do
+  tracer <- httpTracerProvider
+  inSpan'' tracer "responseOpen" (addAttributesToSpanArguments callerAttributes spanArgs) $ \_ -> do
+    ctxt <- getContext
+    req' <- instrumentRequest httpConf ctxt req
+    resp <- liftIO $ Client.responseOpen req' man
+    _ <- instrumentResponse httpConf ctxt resp
+    pure resp

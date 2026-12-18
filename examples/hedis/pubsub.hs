@@ -14,7 +14,7 @@ main :: IO ()
 main =
   bracket
     Otel.initializeTracerProvider
-    Otel.shutdownTracerProvider
+    (\tracerProvider -> void $ Otel.shutdownTracerProvider tracerProvider Nothing)
     $ \tracerProvider -> do
       let tracer = Otel.makeTracer tracerProvider "hedis-pubsub" Otel.tracerOptions
       connInfo <- appendHooksToConnectionInfo tracerProvider defaultConnectInfo
