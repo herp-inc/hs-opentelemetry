@@ -9,6 +9,7 @@
     map
     ;
   inherit (import ./matrix.nix) supportedGHCVersions;
+  herp = import ./herp-packages.nix {inherit lib pkgs;};
 in rec {
   inherit pkgs;
 
@@ -76,7 +77,7 @@ in rec {
   };
 
   localPackageCabalDerivations = hfinal: let
-    baseConfig = lib.mapAttrs (name: path: pkgs.haskell.lib.compose.doJailbreak (hfinal.callCabal2nix name path {})) localPackages;
+    baseConfig = lib.mapAttrs (name: path: pkgs.haskell.lib.compose.doJailbreak (hfinal.callCabal2nix name path {})) (localPackages // herp.localPackages);
   in
     baseConfig
     // {
@@ -92,12 +93,12 @@ in rec {
           else acc
       ) {} (lib.attrNames sourceAttrs);
   in
-    narrowAttrs hpkgs localPackages;
+    narrowAttrs hpkgs (localPackages // herp.localPackages);
 
   extendedPackageSetByGHCVersions = listToAttrs (
     map (ghcVersion: {
       name = ghcVersion;
-      value = pkgs.haskell.packages.${ghcVersion}.extend (final: prev: localPackageCabalDerivations final // nixpkgsHaskellTweaks final prev);
+      value = pkgs.haskell.packages.${ghcVersion}.extend (final: prev: localPackageCabalDerivations final // nixpkgsHaskellTweaks final prev // herp.haskellTweaks final prev);
       #value = pkgs.haskell.packages.${ghcVersion}.override {overrides = nixpkgsHaskellTweaks;};
     })
     supportedGHCVersions
